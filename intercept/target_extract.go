@@ -41,6 +41,7 @@ var noTargetTools = strSet(
 	"list_task_worker_traces", "search_task_worker_traces", "get_task_node_detail",
 	"update_finding_report", "get_finding_traffic", "bind_finding_traffic",
 	"get_finding_retest_context", "record_finding_retest_result",
+	"set_finding_status",
 	"delete_assets_by_host", "create_skill", "update_skill_file",
 	// local static analysis: inputs are paths, job ids and filters, never a connection
 	"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions",
@@ -51,7 +52,7 @@ var noTargetTools = strSet(
 	// it mentions are the ones the task already worked with, not a request.
 	"Compress",
 	// recorded traffic
-	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "diff_identity", "traffic_surface",
+	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "diff_identity", "traffic_surface", "traffic_object_flow", "traffic_blind_diff", "traffic_ai_surface", "traffic_signals",
 	// operator-configured S3 object storage (paths are object keys, not network targets)
 	"s3_list", "s3_read", "s3_upload", "s3_download", "s3_delete",
 )
@@ -110,13 +111,13 @@ func extractDeclared(toolName string, input []byte) targetList {
 			out.urls = append(out.urls, strings.TrimSpace(u))
 		}
 	case "Bash", "shell_open", "Monitor":
-		out.scan(declaredFields(input).Command)
+		out.scanCommand(declaredFields(input).Command)
 	case "shell_send":
 		f := declaredFields(input)
-		out.scan(f.Text)
-		out.scan(f.Paste)
+		out.scanCommand(f.Text)
+		out.scanCommand(f.Paste)
 		if decoded := decodeDeclaredHex(f.Hex); decoded != "" {
-			out.scan(decoded)
+			out.scanCommand(decoded)
 		}
 	default:
 		out.scanStrings(input)
@@ -251,6 +252,9 @@ var (
 // scan reads the targets of one string with the command-string rules. Each
 // form is blanked once it is read, so a later rule never reads part of it again.
 func (l *targetList) scan(s string) {
+	if filtered, ok := blankNonRoutingHeaderValues(s); ok {
+		s = filtered
+	}
 	l.scanWithDepth(s, 0)
 }
 
