@@ -4,8 +4,9 @@ import * as React from "react";
 
 import { useRouter } from "next/navigation";
 
-import { Search } from "lucide-react";
+import { BotIcon, CloudIcon, FileIcon, FolderIcon, ListTodoIcon, Loader2Icon, Search } from "lucide-react";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Command,
@@ -18,6 +19,10 @@ import {
   CommandSeparator,
 } from "@/components/ui/command";
 import { t } from "@/i18n";
+import { api } from "@/lib/api";
+import { formatBytes } from "@/lib/format";
+import { NAVIGATION_EVENT } from "@/lib/navigation";
+import type { FileSearchHit, GlobalSearchResponse, SearchScope, TaskSearchHit, WorkerSearchHit } from "@/lib/types";
 import type { NavMainItem } from "@/navigation/sidebar/sidebar-items";
 import { sidebarItems } from "@/navigation/sidebar/sidebar-items";
 
@@ -30,6 +35,8 @@ type SearchItem = {
   disabled?: boolean;
   newTab?: boolean;
 };
+
+const EMPTY_RESULTS: GlobalSearchResponse = { query: "", tasks: [], workers: [], files: [], s3_files: [] };
 
 const sidebarGroupLabels = new Set(sidebarItems.flatMap((group) => (group.label ? [group.label] : [])));
 
@@ -78,14 +85,41 @@ function groupBy(items: SearchItem[]) {
   }));
 }
 
+function parentDir(path: string): string {
+  const idx = path.lastIndexOf("/");
+  return idx > 0 ? path.slice(0, idx) : "";
+}
+
+function fuzzyMatch(query: string, text: string): boolean {
+  const q = query.toLowerCase();
+  const t = text.toLowerCase();
+  if (t.includes(q)) return true;
+  let qi = 0;
+  for (let ti = 0; ti < t.length && qi < q.length; ti++) {
+    if (t[ti] === q[qi]) qi++;
+  }
+  return qi === q.length;
+}
+
+const SEARCH_SCOPES: { id: SearchScope; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "workspace", label: "Workspace" },
+  { id: "s3", label: "S3 Storage" },
+  { id: "tasks", label: "Tasks" },
+  { id: "workers", label: "Workers" },
+];
+
 export function SearchDialog() {
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
+  const [scope, setScope] = React.useState<SearchScope>("all");
+  const [results, setResults] = React.useState<GlobalSearchResponse>(EMPTY_RESULTS);
+  const [searching, setSearching] = React.useState(false);
   const router = useRouter();
 
   React.useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      if (e.key === "j" && (e.metaKey || e.ctrlKey)) {
+      if ((e.key === "j" || e.key === "k") && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         setOpen((prev) => !prev);
       }
@@ -94,32 +128,140 @@ export function SearchDialog() {
     return () => document.removeEventListener("keydown", down);
   }, []);
 
+  React.useEffect(() => {
+    const trimmed = query.trim();
+    if (!open || !trimmed) {
+      setResults(EMPTY_RESULTS);
+      setSearching(false);
+      return;
+    }
+    const controller = new AbortController();
+    let pollTimer: number | undefined;
+    let polls = 0;
+    setSearching(true);
+
+    const limit = scope === "all" ? undefined : 40;
+    const runSearch = () => {
+      api
+        .globalSearch(trimmed, controller.signal, { scope, limit })
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          setResults(res);
+          // While the workspace or S3 index is still warming up in the background,
+          // keep showing instant partial hits and re-query until indexing finishes.
+          if (res.indexing && polls < 40) {
+            polls++;
+            pollTimer = window.setTimeout(runSearch, 600);
+          } else {
+            setSearching(false);
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) {
+            setSearching(false);
+          }
+        });
+    };
+
+    const timer = window.setTimeout(runSearch, 150);
+
+    return () => {
+      window.clearTimeout(timer);
+      if (pollTimer !== undefined) window.clearTimeout(pollTimer);
+      controller.abort();
+    };
+  }, [open, query, scope]);
+
   const handleOpenChange = (value: boolean) => {
     setOpen(value);
-    if (!value) setQuery("");
-  };
-
-  const handleSelect = (item: SearchItem) => {
-    if (item.disabled) return;
-    handleOpenChange(false);
-    if (item.newTab) {
-      window.open(item.url, "_blank", "noopener,noreferrer");
-    } else {
-      router.push(item.url);
+    if (!value) {
+      setQuery("");
+      setScope("all");
+      setResults(EMPTY_RESULTS);
+      setSearching(false);
     }
   };
 
-  const renderGroups = (items: SearchItem[]) =>
+  const navigate = (url: string, newTab = false) => {
+    handleOpenChange(false);
+    if (newTab) {
+      window.open(url, "_blank", "noopener,noreferrer");
+      return;
+    }
+    const target = new URL(url, window.location.origin);
+    if (target.origin === window.location.origin && target.pathname === window.location.pathname) {
+      if (target.href !== window.location.href) {
+        window.history.pushState(null, "", target);
+        window.dispatchEvent(new Event(NAVIGATION_EVENT));
+      }
+      return;
+    }
+    router.push(url);
+  };
+
+  const handleSelectNav = (item: SearchItem) => {
+    if (item.disabled) return;
+    navigate(item.url, item.newTab);
+  };
+
+  const handleSelectTask = (task: TaskSearchHit) => {
+    navigate(`/function/tasks/detail?id=${encodeURIComponent(task.id)}`);
+  };
+
+  const handleSelectWorker = (worker: WorkerSearchHit) => {
+    navigate(
+      `/function/tasks/detail?id=${encodeURIComponent(String(worker.task_id))}&tab=sessions&worker=${encodeURIComponent(String(worker.id))}`,
+    );
+  };
+
+  const handleSelectFile = (file: FileSearchHit) => {
+    if (file.dir) {
+      navigate(`/function/workspace?path=${encodeURIComponent(file.path)}`);
+    } else {
+      const dir = parentDir(file.path);
+      const params = new URLSearchParams();
+      if (dir) params.set("path", dir);
+      params.set("file", file.path);
+      navigate(`/function/workspace?${params.toString()}`);
+    }
+  };
+
+  const handleSelectS3File = (file: FileSearchHit) => {
+    if (file.dir) {
+      navigate(`/function/s3?path=${encodeURIComponent(file.path)}`);
+    } else {
+      const dir = parentDir(file.path);
+      const params = new URLSearchParams();
+      if (dir) params.set("path", dir);
+      params.set("file", file.path);
+      navigate(`/function/s3?${params.toString()}`);
+    }
+  };
+
+  const trimmed = query.trim();
+  const needle = trimmed.toLowerCase();
+  const navMatches = React.useMemo(() => {
+    if (scope !== "all") return [];
+    if (!trimmed) return recommendations;
+    return searchItems.filter((item) => fuzzyMatch(needle, item.label) || fuzzyMatch(needle, item.group));
+  }, [trimmed, needle, scope]);
+
+  const s3Files = results.s3_files ?? [];
+  const hasDataResults =
+    results.tasks.length > 0 || results.workers.length > 0 || results.files.length > 0 || s3Files.length > 0;
+  const hasAnyResults = navMatches.length > 0 || hasDataResults;
+
+  const renderGroups = (items: SearchItem[], leadingSeparator = false) =>
     groupBy(items).map(({ group, items: groupItems }, index) => (
       <React.Fragment key={group}>
-        {index > 0 && <CommandSeparator />}
+        {(index > 0 || leadingSeparator) && <CommandSeparator />}
         <CommandGroup heading={group}>
           {groupItems.map((item) => (
             <CommandItem
               disabled={item.disabled}
               key={`${group}-${item.id}`}
-              value={`${item.group} ${item.label}`}
-              onSelect={() => handleSelect(item)}
+              value={`nav:${group}:${item.id}`}
+              onSelect={() => handleSelectNav(item)}
             >
               <span className="flex min-w-0 items-center gap-2">
                 {item.icon && <item.icon />}
@@ -144,12 +286,176 @@ export function SearchDialog() {
           <span className="text-xs">⌘</span>J
         </kbd>
       </Button>
-      <CommandDialog open={open} onOpenChange={handleOpenChange}>
-        <Command>
-          <CommandInput placeholder={t("Search dashboards, users, and more…")} value={query} onValueChange={setQuery} />
-          <CommandList>
-            <CommandEmpty>{t("No results found.")}</CommandEmpty>
-            {query ? renderGroups(searchItems) : renderGroups(recommendations)}
+      <CommandDialog open={open} onOpenChange={handleOpenChange} className="sm:max-w-2xl">
+        <Command shouldFilter={false}>
+          <CommandInput
+            placeholder={t("Search Workspace, S3, tasks, workers, pages…")}
+            value={query}
+            onValueChange={setQuery}
+          />
+          <div className="flex flex-wrap items-center gap-1 border-b px-3 py-1.5">
+            {SEARCH_SCOPES.map((s) => (
+              <Button
+                key={s.id}
+                type="button"
+                variant={scope === s.id ? "secondary" : "ghost"}
+                size="xs"
+                onClick={() => setScope(s.id)}
+                className="h-6 px-2 text-xs"
+              >
+                {t(s.label)}
+              </Button>
+            ))}
+          </div>
+          <CommandList className="max-h-[460px]">
+            {searching && trimmed && (
+              <div className="flex items-center gap-2 px-3 py-2 text-muted-foreground text-xs">
+                <Loader2Icon className="size-3.5 animate-spin" />
+                <span>
+                  {results.s3_indexing && results.ws_indexing
+                    ? t("Indexing Workspace & S3 Storage…")
+                    : results.s3_indexing
+                      ? t("Indexing S3 Storage…")
+                      : results.ws_indexing
+                        ? t("Indexing Workspace…")
+                        : t("Searching…")}
+                </span>
+              </div>
+            )}
+
+            {!searching && trimmed && !hasAnyResults && <CommandEmpty>{t("No results found.")}</CommandEmpty>}
+
+            {trimmed && results.tasks.length > 0 && (
+              <CommandGroup heading={t("Tasks")}>
+                {results.tasks.map((task) => (
+                  <CommandItem
+                    key={`task-${task.id}`}
+                    value={`task:${task.id}`}
+                    onSelect={() => handleSelectTask(task)}
+                    className="flex items-center justify-between gap-2"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <ListTodoIcon className="size-4 shrink-0 text-primary" />
+                      <span className="truncate font-medium">{task.name || task.description || `#${task.id}`}</span>
+                      <span className="shrink-0 font-mono text-muted-foreground text-xs">#{task.id}</span>
+                    </span>
+                    <Badge variant="outline" className="shrink-0 text-[10px]">
+                      {task.status}
+                    </Badge>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            )}
+
+            {trimmed && results.workers.length > 0 && (
+              <>
+                {results.tasks.length > 0 && <CommandSeparator />}
+                <CommandGroup heading={t("Workers")}>
+                  {results.workers.map((worker) => (
+                    <CommandItem
+                      key={`worker-${worker.id}`}
+                      value={`worker:${worker.id}`}
+                      onSelect={() => handleSelectWorker(worker)}
+                      className="flex items-center justify-between gap-2"
+                    >
+                      <span className="flex min-w-0 flex-col">
+                        <span className="flex min-w-0 items-center gap-2">
+                          <BotIcon className="size-4 shrink-0 text-violet-500" />
+                          <span className="shrink-0 font-medium">{t("Worker #{id}", { id: worker.id })}</span>
+                          {worker.title && <span className="truncate text-muted-foreground">{worker.title}</span>}
+                        </span>
+                        {worker.task_name && (
+                          <span className="truncate pl-6 text-muted-foreground text-xs">
+                            #{worker.task_id} · {worker.task_name}
+                          </span>
+                        )}
+                      </span>
+                      <Badge variant="outline" className="shrink-0 text-[10px]">
+                        {worker.state}
+                      </Badge>
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              </>
+            )}
+
+            {trimmed && results.files.length > 0 && (
+              <>
+                {(results.tasks.length > 0 || results.workers.length > 0) && <CommandSeparator />}
+                <CommandGroup heading={t("Workspace")}>
+                  {results.files.map((file) => (
+                    <CommandItem
+                      key={`file-${file.path}`}
+                      value={`file:${file.path}`}
+                      onSelect={() => handleSelectFile(file)}
+                      className="flex items-center justify-between gap-2"
+                    >
+                      <span className="flex min-w-0 flex-col">
+                        <span className="flex min-w-0 items-center gap-2">
+                          {file.dir ? (
+                            <FolderIcon className="size-4 shrink-0 text-blue-500" />
+                          ) : (
+                            <FileIcon className="size-4 shrink-0 text-muted-foreground" />
+                          )}
+                          <span className="truncate font-mono text-xs font-medium">{file.name}</span>
+                        </span>
+                        <span className="truncate pl-6 font-mono text-muted-foreground text-[11px]">{file.path}</span>
+                      </span>
+                      {file.dir ? (
+                        <Badge variant="secondary" className="shrink-0 text-[10px]">
+                          {t("Folder")}
+                        </Badge>
+                      ) : (
+                        <span className="shrink-0 font-mono text-muted-foreground text-[11px]">
+                          {formatBytes(file.size)}
+                        </span>
+                      )}
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              </>
+            )}
+
+            {trimmed && s3Files.length > 0 && (
+              <>
+                {(results.tasks.length > 0 || results.workers.length > 0 || results.files.length > 0) && (
+                  <CommandSeparator />
+                )}
+                <CommandGroup heading={t("S3 Storage")}>
+                  {s3Files.map((file) => (
+                    <CommandItem
+                      key={`s3-${file.path}`}
+                      value={`s3:${file.path}`}
+                      onSelect={() => handleSelectS3File(file)}
+                      className="flex items-center justify-between gap-2"
+                    >
+                      <span className="flex min-w-0 flex-col">
+                        <span className="flex min-w-0 items-center gap-2">
+                          {file.dir ? (
+                            <FolderIcon className="size-4 shrink-0 text-sky-500" />
+                          ) : (
+                            <CloudIcon className="size-4 shrink-0 text-sky-500" />
+                          )}
+                          <span className="truncate font-mono text-xs font-medium">{file.name}</span>
+                        </span>
+                        <span className="truncate pl-6 font-mono text-muted-foreground text-[11px]">{file.path}</span>
+                      </span>
+                      {file.dir ? (
+                        <Badge variant="secondary" className="shrink-0 text-[10px]">
+                          {t("Folder")}
+                        </Badge>
+                      ) : (
+                        <span className="shrink-0 font-mono text-muted-foreground text-[11px]">
+                          {formatBytes(file.size)}
+                        </span>
+                      )}
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              </>
+            )}
+
+            {navMatches.length > 0 && renderGroups(navMatches, Boolean(trimmed && hasDataResults))}
           </CommandList>
         </Command>
       </CommandDialog>

@@ -35,12 +35,41 @@ services:
     # Overrides the base artex bind mounts by container path: these three named
     # volumes replace ./data, ./keys and ./skills. pgdata and everything else are
     # inherited from the base file unchanged.
+    environment:
+      ARTEX_SECRET_KEY: ""
+      ARTEX_SANDBOX: "off"
     volumes:
-      - data:/app/data
-      - keys:/app/keys
-      - skills:/app/skills
+      - artex_data:/app/data
+      - artex_keys:/app/keys
+      - artex_skills:/app/skills
+
+  artex-runner:
+    volumes:
+      - artex_data:/app/data-vol
+    environment:
+      ARTEX_WORKSPACE_ROOT: /app/data-vol/tasks
+      ARTEX_HOST_WORKSPACE_ROOT: /var/lib/docker/volumes/artex_artex_data/_data/tasks
+      ARTEX_AUDIT_ROOT: /app/data-vol/egress-audit
+      ARTEX_HOST_AUDIT_ROOT: /var/lib/docker/volumes/artex_artex_data/_data/egress-audit
+
+  wireproxy:
+    build:
+      context: .
+      dockerfile: Dockerfile.wg-relay
+    image: artex-wg-relay:local
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    cap_add:
+      - NET_ADMIN
+    sysctls:
+      - net.ipv4.conf.all.src_valid_mark=1
+    restart: unless-stopped
+    volumes:
+      - ./wireproxy.conf:/etc/wireproxy/wireproxy.conf:ro
+    ports:
+      - "127.0.0.1:9000:9000"
 
 volumes:
-  data:
-  keys:
-  skills:
+  artex_data:
+  artex_keys:
+  artex_skills:

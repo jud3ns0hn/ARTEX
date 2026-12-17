@@ -31,7 +31,8 @@ RUN --mount=type=cache,target=/src/web/.next/cache npm run build:static
 FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS build
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod \
+    sh -c 'for i in 1 2 3 4; do GODEBUG=http2client=0 go mod download && exit 0; echo "go mod download failed (attempt $i), retrying..." >&2; sleep 5; done; exit 1'
 COPY . .
 # Reuse the frontend built above; build.sh skips its own frontend step.
 COPY --from=web /src/web/out ./server/webui/dist
@@ -41,7 +42,8 @@ ARG TARGETOS
 ARG TARGETARCH
 # Same flags as the release binaries job (ARTEX_COMPRESS=0, -trimpath,
 # -X main.version), driven through build.sh so there is one build path.
-RUN --mount=type=cache,target=/root/.cache/go-build \
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
     ARTEX_SKIP_FRONTEND=1 \
     ARTEX_SKIP_NPM_CI=1 \
     ARTEX_COMPRESS=0 \
@@ -328,8 +330,10 @@ COPY --from=build /out/artex /app/artex
 # to artex — docker stop only signals PID 1; without forwarding, artex never receives it,
 # cannot shut down gracefully, and is hard-killed by SIGKILL after 10 seconds.
 COPY start.sh /app/start.sh
+COPY scripts/artex-s3 /usr/local/bin/artex-s3
 RUN chmod 0711 /app \
-    && chmod +x /app/artex /app/start.sh \
+    && sed -i 's/\r$//' /app/start.sh /usr/local/bin/artex-s3 \
+    && chmod +x /app/artex /app/start.sh /usr/local/bin/artex-s3 \
     && mkdir -p -m 0700 /app/keys \
     && chmod 0711 /root
 # No setuid or setgid programs (su, passwd, mount, bbot's chrome_sandbox, ...): an

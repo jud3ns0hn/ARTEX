@@ -3,6 +3,9 @@ import type { WorkspaceEntry, WorkspaceFile } from "@/lib/types";
 /** Whether the sheet shows the file's preview or the text editor. */
 export type WorkspaceEditorMode = "preview" | "edit";
 
+/** Whether the directory listing is rendered as a table or as a thumbnail grid. */
+export type WorkspaceViewMode = "list" | "grid";
+
 /** Each write owns one snapshot, even if a reopened file has identical contents. */
 type SaveSnapshot = Readonly<{ content: string }>;
 
@@ -31,6 +34,8 @@ type Directory =
 export type WorkspacePageState = {
   /** Requested URL path, which can differ from the server's normalized path. */
   path: string;
+  /** Table list view or thumbnail tile grid view. */
+  viewMode: WorkspaceViewMode;
   directory: Directory;
   editor: WorkspaceEditor | null;
   mkdir: WorkspaceMkdir;
@@ -39,6 +44,7 @@ export type WorkspacePageState = {
 export type WorkspacePageAction =
   | { type: "refreshDirectory"; path: string }
   | { type: "pathChanged"; path: string }
+  | { type: "viewModeChanged"; viewMode: WorkspaceViewMode }
   | { type: "directoryLoaded"; request: PendingDirectory; entries: WorkspaceEntry[] }
   | { type: "directoryFailed"; request: PendingDirectory; error: string }
   | { type: "fileOpened"; file: WorkspaceFile }
@@ -52,6 +58,7 @@ export type WorkspacePageAction =
 
 export const initialWorkspacePageState: WorkspacePageState = {
   path: "",
+  viewMode: "list",
   directory: { status: "loading" },
   editor: null,
   mkdir: { open: false, name: "" },
@@ -78,6 +85,9 @@ export function workspacePageReducer(state: WorkspacePageState, action: Workspac
         directory: { status: "loading" },
         mkdir: initialWorkspacePageState.mkdir,
       };
+    case "viewModeChanged":
+      if (action.viewMode === state.viewMode) return state;
+      return { ...state, viewMode: action.viewMode };
     case "directoryLoaded":
       if (action.request !== state.directory) return state;
       return { ...state, directory: { status: "ready", entries: action.entries } };

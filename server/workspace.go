@@ -323,11 +323,12 @@ func (s *Server) wsRel(abs string) string {
 }
 
 type wsEntry struct {
-	Name  string `json:"name"`
-	Path  string `json:"path"`
-	Dir   bool   `json:"dir"`
-	Size  int64  `json:"size"`
-	MTime int64  `json:"mtime"` // unix millis
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	Dir    bool   `json:"dir"`
+	Size   int64  `json:"size"`
+	MTime  int64  `json:"mtime"`             // unix millis
+	RawKey string `json:"raw_key,omitempty"` // S3 key relative to configured prefix when filename decryption failed
 }
 
 // GET /api/workspace/list?path=<rel>

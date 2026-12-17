@@ -100,9 +100,14 @@ type Server struct {
 	modelDialContext    func(ctx context.Context, network, addr string) (net.Conn, error)
 	modelRootCAs        *x509.CertPool
 
-	loginLimit     *loginLimiter  // per-IP attempt limit on POST /api/auth/login
-	pwdLimit       *loginLimiter  // attempt limit on POST /api/auth/change-password (IP + session token)
-	trustedProxies []netip.Prefix // ARTEX_TRUSTED_PROXIES; see clientIP
+	loginLimit      *loginLimiter      // per-IP attempt limit on POST /api/auth/login
+	pwdLimit        *loginLimiter      // attempt limit on POST /api/auth/change-password (IP + session token)
+	searchLimit     searchLimiter      // per-IP rate limit on GET /api/search
+	wsSearchIdx     wsSearchIndexCache // bounded in-memory workspace search index
+	s3Cache         s3StorageCache     // live S3 browser client & rclone crypt cipher cache
+	s3SearchIdx     s3SearchIndexCache // bounded in-memory S3 object/folder search index
+	searchWorkersFn func(ctx context.Context, q string, limit int) ([]db.WorkerSearchHit, error)
+	trustedProxies  []netip.Prefix // ARTEX_TRUSTED_PROXIES; see clientIP
 
 	// concMu serializes concurrency-cap decisions (admission + reconcile) so a
 	// scheduler tick and an HTTP settings change / task creation can't both count
@@ -247,6 +252,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.initSetupToken()
 	s.loadPasswordVersion()
 	s.initSideQuestions()
+	s.initS3Helper()
 	// Circuit-breaker thresholds/cooldowns are hot parameters on the failure path; push the global retry policy to the Registry once at startup,
 	// and again on every policy save (saveLLMRetryPolicy).
 	s.applyRetryPolicy()
@@ -936,6 +942,9 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "DELETE /api/tasks/{id}/assets/{assetID}", perm.Authenticated, s.detachTaskAsset)
 	s.handle(mux, "GET /api/tasks/{id}/intent-assets", perm.Authenticated, s.taskIntentAssets)
 
+	// global command-palette search (tasks, workers, workspace files/folders)
+	s.handle(mux, "GET /api/search", perm.Authenticated, s.globalSearch)
+
 	// workspace file manager (over workDir)
 	s.handle(mux, "GET /api/workspace/list", perm.Authenticated, s.wsList)
 	s.handle(mux, "GET /api/workspace/read", perm.Authenticated, s.wsRead)
@@ -943,6 +952,23 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/workspace/mkdir", perm.Authenticated, s.wsMkdir)
 	s.handle(mux, "DELETE /api/workspace/delete", perm.Authenticated, s.wsDelete)
 	s.handle(mux, "GET /api/workspace/download", perm.Authenticated, s.wsDownload)
+
+	// live S3 storage browser with optional runtime rclone crypt decryption
+	s.handle(mux, "GET /api/s3/config", perm.Authenticated, s.s3GetConfig)
+	s.handle(mux, "PUT /api/s3/config", perm.Authenticated, s.s3PutConfig)
+	s.handle(mux, "POST /api/s3/test", perm.Authenticated, s.s3TestConfig)
+	s.handle(mux, "GET /api/s3/list", perm.Authenticated, s.s3List)
+	s.handle(mux, "POST /api/s3/dir-stats", perm.Authenticated, s.s3DirStats)
+	s.handle(mux, "GET /api/s3/read", perm.Authenticated, s.s3Read)
+	s.handle(mux, "GET /api/s3/download", perm.Authenticated, s.s3Download)
+	s.handle(mux, "POST /api/s3/upload", perm.Authenticated, s.s3Upload)
+	s.handle(mux, "PUT /api/s3/stream", perm.Authenticated, s.s3StreamUpload)
+	s.handle(mux, "POST /api/s3/stream", perm.Authenticated, s.s3StreamUpload)
+	s.handle(mux, "DELETE /api/s3/delete", perm.Authenticated, s.s3Delete)
+	s.handle(mux, "POST /api/s3/transfer/to-s3", perm.Authenticated, s.s3TransferToS3)
+	s.handle(mux, "POST /api/s3/transfer/to-workspace", perm.Authenticated, s.s3TransferToWorkspace)
+	s.handle(mux, "POST /api/s3/download-zip", perm.Authenticated, s.s3DownloadZip)
+	s.handle(mux, "POST /api/workspace/download-zip", perm.Authenticated, s.wsDownloadZip)
 	s.handle(mux, "POST /api/workspace/upload", perm.Authenticated, s.wsUpload)
 	s.handle(mux, "GET /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeList)
 	s.handle(mux, "POST /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeAdd)

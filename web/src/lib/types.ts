@@ -399,10 +399,53 @@ export interface WorkspaceEntry {
   dir: boolean;
   size: number;
   mtime: number; // unix millis
+  raw_key?: string; // S3 key relative to prefix when rclone crypt decryption failed
 }
 export interface WorkspaceListing {
   path: string;
   entries: WorkspaceEntry[];
+}
+
+export interface S3StorageConfig {
+  enabled: boolean;
+  endpoint: string;
+  region: string;
+  bucket: string;
+  prefix: string;
+  access_key_id: string;
+  secret_access_key: string;
+  force_path_style: boolean;
+  insecure_skip_verify?: boolean;
+  crypt_enabled: boolean;
+  crypt_password: string;
+  crypt_salt: string;
+  crypt_passwords_obscured: boolean;
+  crypt_filename_encryption: "standard" | "off";
+  crypt_directory_name_encryption: boolean;
+  crypt_filename_encoding: "base32" | "base64";
+  tor_proxy: string;
+  tor_for_uploads: boolean;
+  tor_for_downloads: boolean;
+}
+
+export interface S3StorageConfigResponse {
+  configured: boolean;
+  config: S3StorageConfig;
+}
+
+export interface S3StorageTestResponse {
+  ok: boolean;
+  entries_found?: number;
+  decrypted_count?: number;
+  samples?: string[];
+  error?: string;
+}
+
+export interface StorageTransferResponse {
+  ok: boolean;
+  files_transferred: number;
+  bytes_transferred: number;
+  errors?: string[];
 }
 export interface WorkspaceFile {
   path: string;
@@ -410,6 +453,42 @@ export interface WorkspaceFile {
   binary: boolean;
   too_large?: boolean;
   content?: string;
+}
+
+// ---- Global command-palette search ----
+export interface TaskSearchHit {
+  id: string;
+  name: string;
+  description: string;
+  status: string;
+}
+export interface WorkerSearchHit {
+  id: number;
+  task_id: number;
+  task_name: string;
+  title: string;
+  state: string;
+  owner?: string;
+}
+export interface FileSearchHit {
+  name: string;
+  path: string;
+  dir: boolean;
+  size: number;
+}
+export type SearchScope = "all" | "workspace" | "s3" | "tasks" | "workers";
+
+export interface GlobalSearchResponse {
+  query: string;
+  scope?: SearchScope;
+  tasks: TaskSearchHit[];
+  workers: WorkerSearchHit[];
+  files: FileSearchHit[];
+  s3_files?: FileSearchHit[];
+  indexing?: boolean;
+  ws_indexing?: boolean;
+  s3_indexing?: boolean;
+  workers_error?: boolean;
 }
 
 // One row of a task's test scope (coverage denominator; coverage scope, not enforced).

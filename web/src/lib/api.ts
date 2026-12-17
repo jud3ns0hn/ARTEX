@@ -57,6 +57,7 @@ import type {
   FindingTraffic,
   FindingTrafficDetail,
   FrontierKey,
+  GlobalSearchResponse,
   IntentAsset,
   InterceptApprovalFilter,
   InterceptApprovalRow,
@@ -82,6 +83,9 @@ import type {
   NotificationMeta,
   PromptVar,
   PromptVersion,
+  S3StorageConfig,
+  S3StorageConfigResponse,
+  S3StorageTestResponse,
   SessionTokenUsage,
   Settings,
   Severity,
@@ -93,6 +97,7 @@ import type {
   SSProject,
   SSTask,
   Stats,
+  StorageTransferResponse,
   TamperDryRunRequest,
   TamperDryRunResult,
   TamperHook,
@@ -604,6 +609,34 @@ export const api = {
   // Intents / facts / findings of an asset within this task (for the coverage graph node drawer).
   taskAssetRefs: (id: string, assetId: number) => get<CoverageAssetRefs>(`/tasks/${id}/asset-refs?asset_id=${assetId}`),
 
+  // ---- global search (tasks, workers, workspace & S3 files/folders) ----
+  globalSearch: async (
+    query: string,
+    signal?: AbortSignal,
+    opts?: { scope?: "all" | "workspace" | "s3" | "tasks" | "workers"; limit?: number },
+  ): Promise<GlobalSearchResponse> => {
+    const q = query.trim();
+    if (!q || MOCK) return { query: q, tasks: [], workers: [], files: [], s3_files: [], indexing: false };
+    const params = new URLSearchParams({ q });
+    if (opts?.scope && opts.scope !== "all") params.set("scope", opts.scope);
+    if (opts?.limit && opts.limit > 0) params.set("limit", String(opts.limit));
+    const r = await apiFetch(`/search?${params.toString()}`, { signal });
+    if (!r.ok) throw new Error(await errorMessage(r, `HTTP ${r.status}`));
+    const data = (await r.json()) as Partial<GlobalSearchResponse>;
+    return {
+      query: data.query ?? q,
+      scope: data.scope,
+      tasks: arr(data.tasks),
+      workers: arr(data.workers),
+      files: arr(data.files),
+      s3_files: arr(data.s3_files),
+      indexing: Boolean(data.indexing),
+      ws_indexing: Boolean(data.ws_indexing),
+      s3_indexing: Boolean(data.s3_indexing),
+      workers_error: Boolean(data.workers_error),
+    };
+  },
+
   // ---- workspace file manager (workDir) ----
   workspaceList: (path = "", signal?: AbortSignal) =>
     http<WorkspaceListing>(`/workspace/list?path=${encodeURIComponent(path)}`, { signal }),
@@ -642,11 +675,11 @@ export const api = {
     a.remove();
     URL.revokeObjectURL(objUrl);
   },
-  // Loads a workspace image for the preview sheet, or null when it is larger
-  // than maxBytes. The Blob takes `type` from the caller's image allow-list,
+  // Loads a workspace file into a Blob for inline preview, or null when it is
+  // larger than maxBytes. The Blob takes `type` from the caller's allow-list,
   // not the server's guess, so a file that really holds HTML never becomes a
   // same-origin page if its object URL is opened in a tab.
-  workspaceImage: async (path: string, type: string, maxBytes: number, signal?: AbortSignal) => {
+  workspaceBlob: async (path: string, type: string, maxBytes: number, signal?: AbortSignal) => {
     if (MOCK) throw new Error(t("Binary file; online preview/editing is not supported."));
     const r = await apiFetch(`/workspace/download?path=${encodeURIComponent(path)}`, { signal });
     if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
@@ -657,6 +690,22 @@ export const api = {
     const chunks = await readBodyCapped(r, maxBytes);
     return chunks && new Blob(chunks, { type });
   },
+  workspaceImage: (path: string, type: string, maxBytes: number, signal?: AbortSignal) =>
+    api.workspaceBlob(path, type, maxBytes, signal),
+  // Loads up to the first maxBytes of a workspace file with a Range request on
+  // the download route, used for binary hex/ASCII inspection.
+  workspaceHead: async (path: string, maxBytes: number, signal?: AbortSignal) => {
+    if (MOCK) throw new Error(t("Binary file; online preview/editing is not supported."));
+    if (maxBytes <= 0) return new Uint8Array(0);
+    const r = await apiFetch(`/workspace/download?path=${encodeURIComponent(path)}`, {
+      signal,
+      headers: { Range: `bytes=0-${maxBytes - 1}` },
+    });
+    if (r.status === 416) return new Uint8Array(0);
+    if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
+    const chunks = await readBodyCapped(r, maxBytes);
+    return chunks && new Uint8Array(await new Blob(chunks).arrayBuffer());
+  },
   // Loads up to the last maxBytes of a workspace file with a suffix Range
   // request on the download route, or null when the server sent more than
   // that (it ignored the range).
@@ -666,6 +715,121 @@ export const api = {
       signal,
       headers: { Range: `bytes=-${maxBytes}` },
     });
+    if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
+    const chunks = await readBodyCapped(r, maxBytes);
+    return chunks && new Uint8Array(await new Blob(chunks).arrayBuffer());
+  },
+
+  // ---- live S3 storage browser (with optional runtime rclone crypt decryption) ----
+  s3GetConfig: () => get<S3StorageConfigResponse>("/s3/config"),
+  s3PutConfig: (cfg: S3StorageConfig) => put<S3StorageConfigResponse>("/s3/config", cfg),
+  s3TestConfig: (cfg: S3StorageConfig) => post<S3StorageTestResponse>("/s3/test", cfg),
+  s3List: (path = "") => get<WorkspaceListing>(`/s3/list?path=${encodeURIComponent(path)}`),
+  s3DirStats: (items: { path: string; raw_key?: string }[]) =>
+    post<{ stats: Record<string, { size: number; mtime: number }> }>("/s3/dir-stats", { items }),
+  s3Read: (path: string) => get<WorkspaceFile>(`/s3/read?path=${encodeURIComponent(path)}`),
+  s3Delete: (path: string, dir = false, raw = false) =>
+    del<{ ok: boolean }>(
+      `/s3/delete?path=${encodeURIComponent(path)}&dir=${dir ? "true" : "false"}${raw ? "&raw=true" : ""}`,
+    ),
+  s3TransferToS3: (paths: string[], destPrefix = "") =>
+    post<StorageTransferResponse>("/s3/transfer/to-s3", { paths, dest_prefix: destPrefix }),
+  s3TransferToWorkspace: (items: { path: string; dir: boolean }[], destDir = "") =>
+    post<StorageTransferResponse>("/s3/transfer/to-workspace", { items, dest_dir: destDir }),
+  workspaceDownloadZip: async (paths: string[]) => {
+    if (MOCK) return;
+    const r = await apiFetch("/workspace/download-zip", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paths }),
+    });
+    if (!r.ok) throw new Error(await errorMessage(r, `HTTP ${r.status}`));
+    const blob = await r.blob();
+    const cd = r.headers.get("Content-Disposition") ?? "";
+    const match = /filename="([^"]+)"/.exec(cd);
+    const filename = match?.[1] ?? "workspace.zip";
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+  },
+  s3DownloadZip: async (items: { path: string; dir: boolean }[]) => {
+    if (MOCK) return;
+    const r = await apiFetch("/s3/download-zip", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items }),
+    });
+    if (!r.ok) throw new Error(await errorMessage(r, `HTTP ${r.status}`));
+    const blob = await r.blob();
+    const cd = r.headers.get("Content-Disposition") ?? "";
+    const match = /filename="([^"]+)"/.exec(cd);
+    const filename = match?.[1] ?? "s3-storage.zip";
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+  },
+  s3Upload: async (dir: string, files: File[]) => {
+    if (MOCK) return { uploaded: files.length };
+    const form = new FormData();
+    form.append("path", dir);
+    for (const f of files) form.append("file", f);
+    const r = await apiFetch(`/s3/upload`, { method: "POST", body: form });
+    if (!r.ok) throw new Error(await errorMessage(r, t("Upload failed: {error}", { error: r.status })));
+    return (await r.json()) as { uploaded: number };
+  },
+  s3Download: async (path: string) => {
+    const r = await apiFetch(`/s3/download?path=${encodeURIComponent(path)}`);
+    if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
+    const blob = await r.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = path.split("/").pop() || "download";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(objUrl);
+  },
+  s3Blob: async (path: string, type: string, maxBytes: number, signal?: AbortSignal) => {
+    if (MOCK) throw new Error(t("Binary file; online preview/editing is not supported."));
+    const r = await apiFetch(`/s3/download?path=${encodeURIComponent(path)}`, { signal });
+    if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
+    if (Number(r.headers.get("Content-Length")) > maxBytes) {
+      await r.body?.cancel();
+      return null;
+    }
+    const chunks = await readBodyCapped(r, maxBytes);
+    return chunks && new Blob(chunks, { type });
+  },
+  s3Tail: async (path: string, maxBytes: number, signal?: AbortSignal) => {
+    if (MOCK) throw new Error(t("File too large for online preview/editing."));
+    const r = await apiFetch(`/s3/download?path=${encodeURIComponent(path)}`, {
+      signal,
+      headers: { Range: `bytes=-${maxBytes}` },
+    });
+    if (r.status === 416) return new Uint8Array(0);
+    if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
+    const chunks = await readBodyCapped(r, maxBytes);
+    return chunks && new Uint8Array(await new Blob(chunks).arrayBuffer());
+  },
+  s3Head: async (path: string, maxBytes: number, signal?: AbortSignal) => {
+    if (MOCK) throw new Error(t("Binary file; online preview/editing is not supported."));
+    if (maxBytes <= 0) return new Uint8Array(0);
+    const r = await apiFetch(`/s3/download?path=${encodeURIComponent(path)}`, {
+      signal,
+      headers: { Range: `bytes=0-${maxBytes - 1}` },
+    });
+    if (r.status === 416) return new Uint8Array(0);
     if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
     const chunks = await readBodyCapped(r, maxBytes);
     return chunks && new Uint8Array(await new Blob(chunks).arrayBuffer());
