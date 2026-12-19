@@ -621,7 +621,13 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 	}
 	if info.Mode().IsRegular() {
 		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || st.Nlink > 1 {
+		if !ok {
+			return fmt.Errorf("refusing to share a file with another hard link")
+		}
+		if st.Nlink > 1 {
+			if int(st.Gid) == gid && info.Mode().Perm()&0o060 == 0o060 {
+				return nil
+			}
 			return fmt.Errorf("refusing to share a file with another hard link")
 		}
 	}

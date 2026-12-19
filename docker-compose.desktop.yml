@@ -35,6 +35,8 @@ services:
     # Overrides the base artex bind mounts by container path: these three named
     # volumes replace ./data, ./keys and ./skills. pgdata and everything else are
     # inherited from the base file unchanged.
+    mem_limit: 10g
+    memswap_limit: 11g
     environment:
       ARTEX_SECRET_KEY: ""
       ARTEX_SANDBOX: "off"
