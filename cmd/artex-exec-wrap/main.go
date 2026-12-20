@@ -82,7 +82,7 @@ func run() int {
 	}
 	if len(os.Args) == 3 && os.Args[1] == "--kill-uid" {
 		uid, err := strconv.Atoi(strings.TrimSpace(os.Args[2]))
-		if err != nil || uid <= 0 || uid != os.Geteuid() {
+		if err != nil || uid < 0 || uid != os.Geteuid() {
 			fmt.Fprintln(os.Stderr, "usage: artex-exec-wrap --kill-uid <uid>")
 			return 2
 		}

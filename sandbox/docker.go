@@ -1598,10 +1598,56 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		if len(b.cfg.ADBAllowEndpoints) > 0 {
 			workerEnvList = append(workerEnvList, adbClientEnv(b.cfg.ADBAllowEndpoints[0], socksURL, b.cfg.ADBSerial)...)
 		}
+		workerUID, workerGID := b.workerExecIdentity()
+		tmpfsMap := map[string]string{
+			"/tmp":                             "rw,noexec,nosuid,size=512m",
+			"/home/exec":                       "rw,nosuid,size=128m," + owner + ",mode=0700",
+			WorkerPycachePrefix + "/workspace": "rw,noexec,nosuid,size=64m," + owner + ",mode=0700",
+			WorkerPycachePrefix + "/tmp":       "rw,noexec,nosuid,size=64m," + owner + ",mode=0700",
+			WorkerPycachePrefix + "/home/exec": "rw,noexec,nosuid,size=64m," + owner + ",mode=0700",
+		}
+		if workerTunEnabled() {
+			tmpfsMap["/run"] = "rw,nosuid,size=64m"
+		}
+		binds := append(
+			[]string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
+			b.workerExtraBinds(ctx)...,
+		)
+		if workerMountData() {
+			taskDir := b.hostTaskDir(ctx, taskID)
+			dataRoot := filepath.Dir(filepath.Dir(taskDir))
+			binds = append(binds, dataRoot+":/app/data:ro", taskDir+":/app/data/tasks/"+taskID+":rw")
+		}
+		hostCfg := map[string]any{
+			"Init":           true,
+			"ReadonlyRootfs": true,
+			"CapDrop":        []string{"ALL"},
+			"SecurityOpt":    []string{"no-new-privileges:true"},
+			"PidsLimit":      int64(512),
+			"Memory":         b.workerMemoryBytes(),
+			"NanoCpus":       int64(2_000_000_000),
+			// The pycache prefix mirrors absolute source paths. Only the subtrees for
+			// writable source directories are writable, so py_compile still works and
+			// the prebuilt stdlib entries stay on the read-only rootfs.
+			"Tmpfs":       tmpfsMap,
+			"Binds":       binds,
+			"NetworkMode": netName,
+		}
+		if workerTunEnabled() {
+			hostCfg["CapAdd"] = []string{"NET_ADMIN", "NET_RAW", "DAC_OVERRIDE", "CHOWN", "FOWNER", "SETUID", "SETGID", "KILL"}
+			hostCfg["Devices"] = []map[string]any{{
+				"PathOnHost":        "/dev/net/tun",
+				"PathInContainer":   "/dev/net/tun",
+				"CgroupPermissions": "rwm",
+			}}
+		}
+		if vpnNet, vpnGW := workerVPNConfig(); vpnNet != "" && vpnGW != "" {
+			hostCfg["Dns"] = []string{"1.1.1.1", "9.9.9.9"}
+		}
 		workerSpec := map[string]any{
 			"Image":      b.cfg.WorkerImage,
 			"Cmd":        []string{"/usr/local/bin/artex-exec-wrap", "--init"},
-			"User":       fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
+			"User":       fmt.Sprintf("%d:%d", workerUID, workerGID),
 			"WorkingDir": "/workspace",
 			"Env":        workerEnvList,
 			"Labels": map[string]string{
@@ -1610,30 +1656,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				LabelManagedBy: ManagedByRunner,
 				LabelLandlock:  b.LandlockMode(),
 			},
-			"HostConfig": map[string]any{
-				"Init":           true,
-				"ReadonlyRootfs": true,
-				"CapDrop":        []string{"ALL"},
-				"SecurityOpt":    []string{"no-new-privileges:true"},
-				"PidsLimit":      int64(512),
-				"Memory":         b.workerMemoryBytes(),
-				"NanoCpus":       int64(2_000_000_000),
-				// The pycache prefix mirrors absolute source paths. Only the subtrees for
-				// writable source directories are writable, so py_compile still works and
-				// the prebuilt stdlib entries stay on the read-only rootfs.
-				"Tmpfs": map[string]string{
-					"/tmp":                             "rw,noexec,nosuid,size=512m",
-					"/home/exec":                       "rw,nosuid,size=128m," + owner + ",mode=0700",
-					WorkerPycachePrefix + "/workspace": "rw,noexec,nosuid,size=64m," + owner + ",mode=0700",
-					WorkerPycachePrefix + "/tmp":       "rw,noexec,nosuid,size=64m," + owner + ",mode=0700",
-					WorkerPycachePrefix + "/home/exec": "rw,noexec,nosuid,size=64m," + owner + ",mode=0700",
-				},
-				"Binds": append(
-					[]string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
-					b.workerExtraBinds(ctx)...,
-				),
-				"NetworkMode": netName,
-			},
+			"HostConfig": hostCfg,
 		}
 		b.applyTaskExtraHosts(workerSpec["HostConfig"].(map[string]any))
 		withCapture := b.cfg.CaptureUpstream != ""
@@ -1650,7 +1673,11 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		if b.cfg.WorkerKVM {
 			hc := workerSpec["HostConfig"].(map[string]any)
 			devices, groups := workerKVMSpec(b.cfg.WorkerKVMGID)
-			hc["Devices"] = devices
+			if existing, ok := hc["Devices"].([]map[string]any); ok {
+				hc["Devices"] = append(existing, devices...)
+			} else {
+				hc["Devices"] = devices
+			}
 			if len(groups) > 0 {
 				hc["GroupAdd"] = groups
 			}
@@ -1659,11 +1686,22 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		if err != nil {
 			return nil, err
 		}
+		if vpnNet, vpnGW := workerVPNConfig(); vpnNet != "" && vpnGW != "" {
+			if err := b.connectNetwork(ctx, vpnNet, wid); err != nil {
+				_ = b.removeContainer(ctx, wid)
+				return nil, fmt.Errorf("connect worker to vpn network %s: %w", vpnNet, err)
+			}
+		}
 		if err := b.startContainer(ctx, wid); err != nil {
 			if rmErr := b.removeContainer(ctx, wid); rmErr != nil {
 				log.Printf("[runner] remove failed worker %s after start error: %v", wid, rmErr)
 			}
 			return nil, err
+		}
+		if vpnNet, vpnGW := workerVPNConfig(); vpnNet != "" && vpnGW != "" {
+			if err := b.setWorkerDefaultRoute(ctx, wid, vpnGW); err != nil {
+				log.Printf("[runner] set worker %s default route via %s: %v", workerName, vpnGW, err)
+			}
 		}
 		tc.workerID = wid
 		tc.workerCapture = withCapture
@@ -1808,11 +1846,12 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 	}
 	sort.Strings(envList)
 
+	workerUID, workerGID := b.workerExecIdentity()
 	createResp, err := b.dockerDo(ctx, http.MethodPost, "/containers/"+url.PathEscape(workerID)+"/exec", map[string]any{
 		"AttachStdout": true,
 		"AttachStderr": true,
 		"Tty":          false,
-		"User":         fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
+		"User":         fmt.Sprintf("%d:%d", workerUID, workerGID),
 		"WorkingDir":   req.Workdir,
 		"Env":          envList,
 		"Cmd":          wrappedArgv,
@@ -2029,12 +2068,13 @@ func (b *DockerBackend) clearWorkerID(tc *taskContainers, workerID string) {
 }
 
 func (b *DockerBackend) killWorkerByProcScan(ctx context.Context, workerID string) error {
+	workerUID, workerGID := b.workerExecIdentity()
 	resp, err := b.dockerDo(ctx, http.MethodPost, "/containers/"+url.PathEscape(workerID)+"/exec", map[string]any{
 		"AttachStdout": true,
 		"AttachStderr": true,
 		"Tty":          false,
-		"User":         fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
-		"Cmd":          []string{"/usr/local/bin/artex-exec-wrap", "--kill-uid", strconv.Itoa(WorkerUID)},
+		"User":         fmt.Sprintf("%d:%d", workerUID, workerGID),
+		"Cmd":          []string{"/usr/local/bin/artex-exec-wrap", "--kill-uid", strconv.Itoa(workerUID)},
 	})
 	if err != nil {
 		return err
@@ -2205,4 +2245,63 @@ func demuxDockerStream(r io.Reader, maxBytes int) (stdout, stderr string, trunca
 		}
 	}
 	return outBuf.String(), errBuf.String(), truncated, nil
+}
+
+func workerTunEnabled() bool {
+	v := strings.TrimSpace(os.Getenv("ARTEX_WORKER_TUN"))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+func workerMountData() bool {
+	v := strings.TrimSpace(os.Getenv("ARTEX_WORKER_MOUNT_DATA"))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+func workerVPNConfig() (string, string) {
+	return strings.TrimSpace(os.Getenv("ARTEX_WORKER_VPN_NET")), strings.TrimSpace(os.Getenv("ARTEX_WORKER_VPN_GW"))
+}
+
+func (b *DockerBackend) workerExecIdentity() (int, int) {
+	if workerTunEnabled() {
+		return 0, 0
+	}
+	return WorkerUID, WorkerGID
+}
+
+func (b *DockerBackend) setWorkerDefaultRoute(ctx context.Context, workerID, gw string) error {
+	resp, err := b.dockerDo(ctx, http.MethodPost, "/containers/"+url.PathEscape(workerID)+"/exec", map[string]any{
+		"AttachStdout": true,
+		"AttachStderr": true,
+		"Tty":          false,
+		"User":         "0:0",
+		"Cmd":          []string{"ip", "route", "replace", "default", "via", gw},
+	})
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		drainClose(resp)
+		return fmt.Errorf("create route exec: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var created struct {
+		ID string `json:"Id"`
+	}
+	decErr := json.NewDecoder(resp.Body).Decode(&created)
+	drainClose(resp)
+	if decErr != nil {
+		return decErr
+	}
+	startResp, err := b.dockerDo(ctx, http.MethodPost, "/exec/"+url.PathEscape(created.ID)+"/start", map[string]any{
+		"Detach": false,
+		"Tty":    false,
+	})
+	if err != nil {
+		return err
+	}
+	drainClose(startResp)
+	if startResp.StatusCode >= 300 {
+		return fmt.Errorf("start route exec: HTTP %d", startResp.StatusCode)
+	}
+	return nil
 }
