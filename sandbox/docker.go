@@ -1635,7 +1635,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		}
 		if workerTunEnabled() {
 			hostCfg["CapAdd"] = []string{"NET_ADMIN", "NET_RAW", "DAC_OVERRIDE", "CHOWN", "FOWNER", "SETUID", "SETGID", "KILL"}
-			hostCfg["Devices"] = []map[string]any{{
+			hostCfg["Devices"] = []map[string]string{{
 				"PathOnHost":        "/dev/net/tun",
 				"PathInContainer":   "/dev/net/tun",
 				"CgroupPermissions": "rwm",
@@ -1673,7 +1673,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		if b.cfg.WorkerKVM {
 			hc := workerSpec["HostConfig"].(map[string]any)
 			devices, groups := workerKVMSpec(b.cfg.WorkerKVMGID)
-			if existing, ok := hc["Devices"].([]map[string]any); ok {
+			if existing, ok := hc["Devices"].([]map[string]string); ok {
 				hc["Devices"] = append(existing, devices...)
 			} else {
 				hc["Devices"] = devices

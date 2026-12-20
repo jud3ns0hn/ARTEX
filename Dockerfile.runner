@@ -14,7 +14,9 @@ ARG TARGETARCH
 # TARGETARCH would let Go fall back to the build host architecture, which is
 # how an amd64 binary can end up in a linux/arm64 image (#1458). The
 # go version check then proves the binary really is for TARGETARCH.
-RUN set -eu; \
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    set -eu; \
     case "${TARGETARCH}" in \
       amd64|arm64) ;; \
       *) echo "TARGETARCH must be amd64 or arm64, got '${TARGETARCH}'" >&2; exit 1 ;; \
