@@ -1599,8 +1599,9 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			workerEnvList = append(workerEnvList, adbClientEnv(b.cfg.ADBAllowEndpoints[0], socksURL, b.cfg.ADBSerial)...)
 		}
 		workerUID, workerGID := b.workerExecIdentity()
+		tmpSize := workerTmpSize()
 		tmpfsMap := map[string]string{
-			"/tmp":                             "rw,noexec,nosuid,size=512m",
+			"/tmp":                             "rw,noexec,nosuid,size=" + tmpSize,
 			"/home/exec":                       "rw,nosuid,size=128m," + owner + ",mode=0700",
 			WorkerPycachePrefix + "/workspace": "rw,noexec,nosuid,size=64m," + owner + ",mode=0700",
 			WorkerPycachePrefix + "/tmp":       "rw,noexec,nosuid,size=64m," + owner + ",mode=0700",
@@ -1624,9 +1625,9 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			"ReadonlyRootfs": true,
 			"CapDrop":        []string{"ALL"},
 			"SecurityOpt":    []string{"no-new-privileges:true"},
-			"PidsLimit":      int64(512),
+			"PidsLimit":      workerPidsLimit(),
 			"Memory":         b.workerMemoryBytes(),
-			"NanoCpus":       int64(2_000_000_000),
+			"NanoCpus":       workerNanoCPUs(),
 			// The pycache prefix mirrors absolute source paths. Only the subtrees for
 			// writable source directories are writable, so py_compile still works and
 			// the prebuilt stdlib entries stay on the read-only rootfs.
@@ -2260,6 +2261,31 @@ func workerMountData() bool {
 
 func workerVPNConfig() (string, string) {
 	return strings.TrimSpace(os.Getenv("ARTEX_WORKER_VPN_NET")), strings.TrimSpace(os.Getenv("ARTEX_WORKER_VPN_GW"))
+}
+
+func workerNanoCPUs() int64 {
+	if v := strings.TrimSpace(os.Getenv("ARTEX_WORKER_CPUS")); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
+			return int64(f * 1_000_000_000)
+		}
+	}
+	return int64(2_000_000_000)
+}
+
+func workerPidsLimit() int64 {
+	if v := strings.TrimSpace(os.Getenv("ARTEX_WORKER_PIDS")); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n >= 64 {
+			return n
+		}
+	}
+	return int64(512)
+}
+
+func workerTmpSize() string {
+	if v := strings.TrimSpace(os.Getenv("ARTEX_WORKER_TMP_SIZE")); v != "" {
+		return v
+	}
+	return "512m"
 }
 
 func (b *DockerBackend) workerExecIdentity() (int, int) {
