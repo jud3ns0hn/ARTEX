@@ -1611,6 +1611,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				LabelLandlock:  b.LandlockMode(),
 			},
 			"HostConfig": map[string]any{
+				"Init":           true,
 				"ReadonlyRootfs": true,
 				"CapDrop":        []string{"ALL"},
 				"SecurityOpt":    []string{"no-new-privileges:true"},

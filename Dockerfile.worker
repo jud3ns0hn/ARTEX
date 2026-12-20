@@ -47,7 +47,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldfl
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-adb-relay ./cmd/artex-adb-relay \
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-adb-broker ./cmd/artex-adb-broker \
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/adb ./cmd/artex-adb \
- && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-android-surface ./cmd/artex-android-surface
+ && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-android-surface ./cmd/artex-android-surface \
+ && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/whyvl/wireproxy/cmd/wireproxy@v1.0.9
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG TARGETARCH
@@ -62,8 +63,13 @@ ARG FRIDA_TOOLS_VERSION=14.11.0
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-      bash ca-certificates curl dnsutils git iputils-ping jq netcat-openbsd \
-      nmap openssh-client perl python3 procps tmux; \
+      bash ca-certificates curl dnsutils git iproute2 iputils-ping jq netcat-openbsd \
+      nmap masscan openssh-client openvpn openconnect wireguard-tools \
+      strongswan strongswan-swanctl xl2tpd ppp smbclient rclone \
+      poppler-utils pst-utils tesseract-ocr p7zip-full openssl sqlite3 \
+      john hashcat ripgrep unzip xz-utils xxd \
+      perl python3 python3-impacket python3-requests python3-bs4 python3-lxml \
+      python3-yaml python3-openpyxl procps tmux; \
     rm -rf /var/lib/apt/lists/*; \
     groupadd -g 10001 exec; \
     useradd -u 10001 -g 10001 -d /home/exec -m -s /bin/bash exec; \
@@ -89,6 +95,7 @@ RUN set -eux; \
       "websockets==13.1 --hash=sha256:87c6e35319b46b99e168eb98472d6c7d8634ee37750d7693656dc766395df096 --hash=sha256:308e20f22c2c77f3f39caca508e765f8725020b84aa963474e18c59accbf4c02 --hash=sha256:a9a396a6ad26130cdae92ae10c36af09d9bfe6cafe69670fd3b6da9b07b4044f" \
       > /tmp/requirements-frida.txt; \
     pip3 install --no-cache-dir --break-system-packages --no-build-isolation --require-hashes -r /tmp/requirements-frida.txt; \
+    pip3 install --no-cache-dir --break-system-packages pywinrm; \
     rm -f /tmp/requirements-frida.txt; \
     apt-get purge -y --auto-remove python3-pip python3-setuptools python3-wheel; \
     rm -rf /var/lib/apt/lists/*; \
@@ -139,9 +146,12 @@ RUN chmod 0755 /usr/local/bin/artex-adb-broker
 COPY --from=wrap-build /out/artex-android-surface /usr/local/bin/artex-android-surface
 RUN chmod 0755 /usr/local/bin/artex-android-surface
 
-# Bundled ffuf binary + wordlists: the agent runs in this image, not in the panel.
+# Bundled ffuf + wireproxy + artex-s3 + wordlists: the agent runs in this image, not in the panel.
 COPY --from=wrap-build /out/ffuf /usr/local/bin/ffuf
-RUN chmod 0755 /usr/local/bin/ffuf
+COPY --from=wrap-build /out/wireproxy /usr/local/bin/wireproxy
+COPY scripts/artex-s3 /usr/local/bin/artex-s3
+RUN sed -i 's/\r$//' /usr/local/bin/artex-s3 \
+ && chmod 0755 /usr/local/bin/ffuf /usr/local/bin/wireproxy /usr/local/bin/artex-s3
 COPY wordlists/ /opt/wordlists/
 RUN chmod -R a+rX /opt/wordlists
 
