@@ -1,6 +1,7 @@
 package db
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -107,7 +108,7 @@ func (d *DB) ToggleInterceptRule(id int64, enabled bool) error {
 // convID == 0 → conversation_id stored as NULL (background task).
 // taskID == "" → task_id stored as NULL.
 func (d *DB) CreateInterceptPending(ruleID, convID int64, taskID, agentName, toolName string, input []byte, reason string, audits ...*InterceptAudit) (int64, error) {
-	raw := json.RawMessage(input)
+	raw := json.RawMessage(sanitizeJSONForPG(input))
 	if len(raw) == 0 {
 		raw = json.RawMessage("{}")
 	}
@@ -143,7 +144,7 @@ func (d *DB) DecideInterceptPending(id int64, status string) error {
 // rule matches for observability — they don't block and need no user action, so unlike
 // CreateInterceptPending (which starts 'pending') this records the outcome directly.
 func (d *DB) CreateDecidedIntercept(ruleID, convID int64, taskID, agentName, toolName string, input []byte, status, reason string, audits ...*InterceptAudit) (int64, error) {
-	raw := json.RawMessage(input)
+	raw := json.RawMessage(sanitizeJSONForPG(input))
 	if len(raw) == 0 {
 		raw = json.RawMessage("{}")
 	}
@@ -270,6 +271,16 @@ func interceptSource(ruleID int64, reason string) string {
 	return "unknown"
 }
 
+func sanitizeJSONForPG(b []byte) []byte {
+	if len(b) == 0 {
+		return b
+	}
+	// PostgreSQL jsonb rejects \u0000 escape sequences and raw NUL bytes.
+	b = bytes.ReplaceAll(b, []byte(`\u0000`), nil)
+	b = bytes.ReplaceAll(b, []byte{0}, nil)
+	return b
+}
+
 func firstAudit(audits []*InterceptAudit) any {
 	if len(audits) == 0 || audits[0] == nil {
 		return nil
@@ -278,7 +289,7 @@ func firstAudit(audits []*InterceptAudit) any {
 	if err != nil {
 		return nil
 	}
-	return raw
+	return sanitizeJSONForPG(raw)
 }
 
 // ListAllIntercepts returns up to limit intercept_pending rows (newest first)

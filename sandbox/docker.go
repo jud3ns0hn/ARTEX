@@ -1608,6 +1608,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		}
 		if workerTunEnabled() {
 			tmpfsMap["/run"] = "rw,nosuid,size=64m"
+			tmpfsMap["/root"] = "rw,nosuid,size=128m"
 		}
 		binds := append(
 			[]string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
