@@ -328,10 +328,28 @@ func (e *Engine) IsDeleting(taskID string) bool {
 	return ok
 }
 
-// registerTaskRoutines reserves planner, sweep, and initial worker goroutines
-// in the task runtime. Callers hold deleteMu for reading so StopTask cannot
-// race WaitGroup.Add with Wait.
-func (e *Engine) registerTaskRoutines(parent context.Context, t *Task) (*taskRuntime, int) {
+// registerTaskRoutines reserves count goroutines in the task runtime. Callers
+// hold deleteMu for reading so StopTask cannot race WaitGroup.Add with Wait.
+func (e *Engine) registerTaskRoutines(parent context.Context, taskID string, count int) *taskRuntime {
+	e.runtimeMu.Lock()
+	defer e.runtimeMu.Unlock()
+	if e.draining {
+		return nil
+	}
+	rt := e.runtimes[taskID]
+	if rt == nil {
+		ctx, cancel := context.WithCancelCause(parent)
+		rt = &taskRuntime{ctx: ctx, cancel: cancel}
+		e.runtimes[taskID] = rt
+	}
+	rt.wg.Add(count)
+	return rt
+}
+
+// registerTaskWorkers reserves planner, sweep, and initial worker goroutines
+// in the task runtime and records the task + active worker slots for live
+// ReconcileWorkers updates. Callers hold deleteMu for reading.
+func (e *Engine) registerTaskWorkers(parent context.Context, t *Task) (*taskRuntime, int) {
 	e.runtimeMu.Lock()
 	defer e.runtimeMu.Unlock()
 	if e.draining {
@@ -1174,7 +1192,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 		t.Notify() // already running — just nudge a planning round
 		return
 	}
-	rt, workers := e.registerTaskRoutines(ctx, t)
+	rt, workers := e.registerTaskWorkers(ctx, t)
 	e.deleteMu.RUnlock()
 	if rt == nil {
 		e.started.Delete(t.ID)
