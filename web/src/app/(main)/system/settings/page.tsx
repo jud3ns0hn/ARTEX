@@ -901,7 +901,7 @@ export default function SystemSettingsPage() {
             <CardDescription>
               {rich(
                 t(
-                  "The number of worker agents running concurrently per task (default 3). Higher values mean more parallel probing and higher consumption. Changes <b>apply to tasks started afterwards</b>; running tasks are unaffected.",
+                  "The number of worker agents running concurrently per task (default 3). Higher values mean more parallel probing and higher consumption. Changes <b>take effect immediately</b> for both running and new tasks (scaling down lets in-flight workers finish their current step).",
                 ),
               )}
             </CardDescription>

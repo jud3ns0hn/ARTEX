@@ -187,9 +187,11 @@ type Engine struct {
 }
 
 type taskRuntime struct {
-	ctx    context.Context
-	cancel context.CancelCauseFunc
-	wg     sync.WaitGroup
+	ctx           context.Context
+	cancel        context.CancelCauseFunc
+	wg            sync.WaitGroup
+	task          *Task
+	activeWorkers map[int]bool // 1-based live work#N slots; guarded by Engine.runtimeMu
 }
 
 type workExecution struct {
@@ -326,22 +328,107 @@ func (e *Engine) IsDeleting(taskID string) bool {
 	return ok
 }
 
-// registerTaskRoutines reserves count goroutines in the task runtime. Callers
-// hold deleteMu for reading so StopTask cannot race WaitGroup.Add with Wait.
-func (e *Engine) registerTaskRoutines(parent context.Context, taskID string, count int) *taskRuntime {
+// registerTaskRoutines reserves planner, sweep, and initial worker goroutines
+// in the task runtime. Callers hold deleteMu for reading so StopTask cannot
+// race WaitGroup.Add with Wait.
+func (e *Engine) registerTaskRoutines(parent context.Context, t *Task) (*taskRuntime, int) {
 	e.runtimeMu.Lock()
 	defer e.runtimeMu.Unlock()
 	if e.draining {
-		return nil
+		return nil, 0
 	}
-	rt := e.runtimes[taskID]
+	workers := e.m.Workers()
+	rt := e.runtimes[t.ID]
 	if rt == nil {
 		ctx, cancel := context.WithCancelCause(parent)
-		rt = &taskRuntime{ctx: ctx, cancel: cancel}
-		e.runtimes[taskID] = rt
+		rt = &taskRuntime{
+			ctx:           ctx,
+			cancel:        cancel,
+			task:          t,
+			activeWorkers: make(map[int]bool, workers),
+		}
+		e.runtimes[t.ID] = rt
+	} else {
+		rt.task = t
+		if rt.activeWorkers == nil {
+			rt.activeWorkers = make(map[int]bool, workers)
+		}
 	}
-	rt.wg.Add(count)
-	return rt
+	rt.wg.Add(2 + workers)
+	for i := 1; i <= workers; i++ {
+		rt.activeWorkers[i] = true
+	}
+	return rt, workers
+}
+
+// ReconcileWorkers applies a live worker-concurrency change to every currently
+// running task: scaling up spawns missing work#1..work#target goroutines
+// immediately, while scaling down lets excess slots exit cleanly via
+// retireWorkerSlot once their in-flight intent finishes.
+func (e *Engine) ReconcileWorkers(target int) {
+	if e == nil || target <= 0 {
+		return
+	}
+	type spawnJob struct {
+		rt   *taskRuntime
+		slot int
+	}
+	var jobs []spawnJob
+	notifyTasks := make(map[*Task]struct{})
+
+	e.deleteMu.RLock()
+	e.runtimeMu.Lock()
+	if !e.draining {
+		for taskID, rt := range e.runtimes {
+			if rt == nil || rt.task == nil || e.IsDeleting(taskID) || rt.ctx.Err() != nil {
+				continue
+			}
+			if rt.activeWorkers == nil {
+				rt.activeWorkers = make(map[int]bool, target)
+			}
+			for slot := 1; slot <= target; slot++ {
+				if !rt.activeWorkers[slot] {
+					rt.activeWorkers[slot] = true
+					rt.wg.Add(1)
+					jobs = append(jobs, spawnJob{rt: rt, slot: slot})
+					notifyTasks[rt.task] = struct{}{}
+				}
+			}
+		}
+	}
+	e.runtimeMu.Unlock()
+	e.deleteMu.RUnlock()
+
+	for _, job := range jobs {
+		job := job
+		name := fmt.Sprintf("work#%d", job.slot)
+		runTaskRoutine(job.rt, func(loopCtx context.Context) {
+			e.workerLoop(loopCtx, job.rt, job.rt.task, name, job.slot)
+		})
+	}
+	for t := range notifyTasks {
+		t.Notify()
+	}
+	if len(jobs) > 0 {
+		log.Printf("[engine] live worker concurrency set to %d: spawned %d worker(s) across %d running task(s)", target, len(jobs), len(notifyTasks))
+	} else {
+		log.Printf("[engine] live worker concurrency set to %d: excess workers will exit after current step", target)
+	}
+}
+
+// retireWorkerSlot atomically checks whether slot is still above the configured
+// worker count and, if so, releases the slot so a later scale-up can respawn it
+// without racing ReconcileWorkers.
+func (e *Engine) retireWorkerSlot(rt *taskRuntime, slot int) bool {
+	e.runtimeMu.Lock()
+	defer e.runtimeMu.Unlock()
+	if e.m != nil && slot > e.m.Workers() {
+		if rt != nil {
+			delete(rt.activeWorkers, slot)
+		}
+		return true
+	}
+	return false
 }
 
 func runTaskRoutine(rt *taskRuntime, fn func(context.Context)) {
@@ -1077,7 +1164,6 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 			Summary: "sandbox=off: task running without container sandbox (ARTEX_SANDBOX=off)",
 		})
 	}
-	workers := e.m.Workers()
 	e.deleteMu.RLock()
 	if e.IsDeleting(t.ID) {
 		e.deleteMu.RUnlock()
@@ -1088,7 +1174,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 		t.Notify() // already running — just nudge a planning round
 		return
 	}
-	rt := e.registerTaskRoutines(ctx, t.ID, 2+workers)
+	rt, workers := e.registerTaskRoutines(ctx, t)
 	e.deleteMu.RUnlock()
 	if rt == nil {
 		e.started.Delete(t.ID)
@@ -1111,9 +1197,10 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	e.touch(t.ID)
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.claimSweepLoop(loopCtx, t) })
-	for i := range workers {
-		name := fmt.Sprintf("work#%d", i+1)
-		runTaskRoutine(rt, func(loopCtx context.Context) { e.workerLoop(loopCtx, t, name) })
+	for i := 1; i <= workers; i++ {
+		slot := i
+		name := fmt.Sprintf("work#%d", slot)
+		runTaskRoutine(rt, func(loopCtx context.Context) { e.workerLoop(loopCtx, rt, t, name, slot) })
 	}
 	e.startDeadlineCoordinator(ctx, t) // task-level timeout timer (only when timeout>0; deduplicated)
 	// Kick the first planning round only when there are no active intents at all
@@ -1496,12 +1583,24 @@ func startClaimHeartbeat(store *db.ExplorationStore, interval time.Duration, lab
 	return func() { close(quit); <-done }
 }
 
-func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
+func (e *Engine) workerLoop(ctx context.Context, rt *taskRuntime, t *Task, name string, slot int) {
+	defer func() {
+		if rt != nil {
+			e.runtimeMu.Lock()
+			delete(rt.activeWorkers, slot)
+			e.runtimeMu.Unlock()
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		default:
+		}
+		if e.m != nil && slot > e.m.Workers() {
+			if e.retireWorkerSlot(rt, slot) {
+				return
+			}
 		}
 		_, worker := e.snapshotFor(t)
 		if worker == nil {
