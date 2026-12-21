@@ -142,7 +142,7 @@ type taskContainers struct {
 // caller's request context is gone (a paused or deleted task). Cleanup never
 // inherits cancellation: a cancelled request must not turn into a silent no-op
 // while a worker or proxy keeps running.
-const cleanupTimeout = 30 * time.Second
+const cleanupTimeout = 90 * time.Second
 
 // cleanupContext detaches from ctx cancellation and applies a fresh bound.
 func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
