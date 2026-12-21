@@ -1578,6 +1578,10 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		proxyURL := fmt.Sprintf("http://%s:%d", proxyName, DefaultProxyPort)
 		socksURL := fmt.Sprintf("socks5h://%s:%d", proxyName, DefaultSocksPort)
 		owner := b.tmpfsOwner(ctx)
+		noProxy := "localhost,127.0.0.1"
+		if vpnNet, vpnGW := workerVPNConfig(); vpnNet != "" && vpnGW != "" {
+			noProxy += ",mullvad-proxy,mullvad-panel"
+		}
 		workerEnvList := []string{
 			"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 			"HOME=/home/exec",
@@ -1589,11 +1593,11 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			"HTTP_PROXY=" + proxyURL,
 			"HTTPS_PROXY=" + proxyURL,
 			"ALL_PROXY=" + socksURL,
-			"NO_PROXY=localhost,127.0.0.1",
+			"NO_PROXY=" + noProxy,
 			"http_proxy=" + proxyURL,
 			"https_proxy=" + proxyURL,
 			"all_proxy=" + socksURL,
-			"no_proxy=localhost,127.0.0.1",
+			"no_proxy=" + noProxy,
 		}
 		if len(b.cfg.ADBAllowEndpoints) > 0 {
 			workerEnvList = append(workerEnvList, adbClientEnv(b.cfg.ADBAllowEndpoints[0], socksURL, b.cfg.ADBSerial)...)
