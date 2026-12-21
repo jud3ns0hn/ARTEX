@@ -556,7 +556,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg),
 		taskUserAgents: cfg.TaskUserAgents,
 	}
-	db.SetAutoApproveAll(m.AutoApproveAllEnabled())
+	pgdb.SetAutoApproveAll(m.AutoApproveAllEnabled())
 	// Load the global egress proxy before starting listeners so a read error
 	// fails closed instead of silently serving direct egress.
 	if err := m.loadGlobalProxy(pg); err != nil {
@@ -766,7 +766,7 @@ func (m *Manager) SetAutoApproveAll(on bool) error {
 	if err := m.pg.SetBool(settingAutoApproveAll, on); err != nil {
 		return err
 	}
-	db.SetAutoApproveAll(on)
+	pgdb.SetAutoApproveAll(on)
 	if on {
 		if n, err := m.pg.PromoteAllPendingScopes(); err != nil {
 			log.Printf("[auto-approve] promote pending scopes: %v", err)
