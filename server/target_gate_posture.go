@@ -23,5 +23,10 @@ func (s *Server) targetGatePosture(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "target-gate posture unavailable")
 		return
 	}
+	if s.m != nil && s.m.AutoApproveAllEnabled() {
+		posture.UngatedUnfinishedTasks = 0
+		posture.ExplicitOptOutTasks = 0
+		posture.TurboUnfinishedTasks = 0
+	}
 	writeJSON(w, http.StatusOK, posture)
 }

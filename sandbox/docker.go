@@ -742,41 +742,42 @@ func (b *DockerBackend) createContainer(ctx context.Context, name string, spec m
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusConflict {
-		reclaimID, holdErr := b.reclaimNameHolder(ctx, name, spec)
-		if !errors.Is(holdErr, errReclaimName) {
-			return "", fmt.Errorf("create container %s: HTTP 409: %w", name, holdErr)
-		}
-		// Ours (or gone between the create and the inspect): reclaim the
-		// name and retry the create exactly once. A second 409 after a
-		// successful reclaim is reported, not retried further.
-		//
-		// reclaimID is the inspected holder's ID: the removal targets that
-		// container by ID, never the name, so a foreign container that
-		// takes the name between the inspect and the remove cannot be
-		// deleted by mistake (TOCTOU). An empty reclaimID means the holder
-		// vanished (inspect 404): the name is already free, no remove is
-		// needed before the retry.
-		if reclaimID != "" {
-			if rmErr := b.removeContainer(ctx, reclaimID); rmErr != nil {
-				return "", fmt.Errorf("create container %s: reclaim after HTTP 409: %w", name, rmErr)
+		for attempt := 0; attempt < 5; attempt++ {
+			reclaimID, holdErr := b.reclaimNameHolder(ctx, name, spec)
+			if !errors.Is(holdErr, errReclaimName) {
+				return "", fmt.Errorf("create container %s: HTTP 409: %w", name, holdErr)
 			}
+			if reclaimID != "" {
+				if rmErr := b.removeContainer(ctx, reclaimID); rmErr != nil {
+					return "", fmt.Errorf("create container %s: reclaim after HTTP 409: %w", name, rmErr)
+				}
+			}
+			retryResp, retryErr := b.dockerDo(ctx, http.MethodPost, "/containers/create?name="+url.QueryEscape(name), spec)
+			if retryErr != nil {
+				return "", fmt.Errorf("create container %s (retry after 409): %w", name, retryErr)
+			}
+			if retryResp.StatusCode == http.StatusConflict && attempt < 4 {
+				drainClose(retryResp)
+				select {
+				case <-ctx.Done():
+					return "", ctx.Err()
+				case <-time.After(300 * time.Millisecond):
+				}
+				continue
+			}
+			defer retryResp.Body.Close()
+			if retryResp.StatusCode >= 300 {
+				raw, _ := io.ReadAll(io.LimitReader(retryResp.Body, 4096))
+				return "", fmt.Errorf("create container %s: HTTP %d after reclaim: %s", name, retryResp.StatusCode, strings.TrimSpace(string(raw)))
+			}
+			var out struct {
+				ID string `json:"Id"`
+			}
+			if err := json.NewDecoder(retryResp.Body).Decode(&out); err != nil {
+				return "", err
+			}
+			return out.ID, nil
 		}
-		retryResp, retryErr := b.dockerDo(ctx, http.MethodPost, "/containers/create?name="+url.QueryEscape(name), spec)
-		if retryErr != nil {
-			return "", fmt.Errorf("create container %s (retry after 409): %w", name, retryErr)
-		}
-		defer retryResp.Body.Close()
-		if retryResp.StatusCode >= 300 {
-			raw, _ := io.ReadAll(io.LimitReader(retryResp.Body, 4096))
-			return "", fmt.Errorf("create container %s: HTTP %d after reclaim: %s", name, retryResp.StatusCode, strings.TrimSpace(string(raw)))
-		}
-		var out struct {
-			ID string `json:"Id"`
-		}
-		if err := json.NewDecoder(retryResp.Body).Decode(&out); err != nil {
-			return "", err
-		}
-		return out.ID, nil
 	}
 	if resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
