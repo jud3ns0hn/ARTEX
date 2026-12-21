@@ -54,7 +54,7 @@ export default function SystemSettingsPage() {
     runtime,
     trafficRetention,
   } = state;
-  const { trafficCapture, agentTrafficBinding, injectPlanner, injectWorker, noaCompaction } = switches;
+  const { trafficCapture, agentTrafficBinding, injectPlanner, injectWorker, noaCompaction, autoApproveAll } = switches;
   const { enabled: webSearch, backend, proxy: proxyInput } = webSearchState;
   const { set: braveKeySet, input: braveKeyInput } = apiKeys.brave;
   const { set: tavilyKeySet, input: tavilyKeyInput } = apiKeys.tavily;
@@ -208,6 +208,24 @@ export default function SystemSettingsPage() {
       })
       .catch((e) => {
         dispatch({ type: "switchChanged", key: "noaCompaction", value: !v }); // revert on failure
+        saveFailed(e as Error);
+      });
+  };
+
+  const toggleAutoApproveAll = (v: boolean) => {
+    dispatch({ type: "switchChanged", key: "autoApproveAll", value: v });
+    api
+      .setSettings({ auto_approve_all: v })
+      .then((s) => {
+        apply(s);
+        toast.success(
+          v
+            ? t("Auto-approve all gate & scope approvals enabled (applied immediately)")
+            : t("Auto-approve all gate & scope approvals disabled"),
+        );
+      })
+      .catch((e) => {
+        dispatch({ type: "switchChanged", key: "autoApproveAll", value: !v });
         saveFailed(e as Error);
       });
   };
@@ -889,6 +907,33 @@ export default function SystemSettingsPage() {
                 {t("Save")}
               </Button>
             </div>
+          </CardContent>
+        </Card>
+
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <ShieldAlertIcon className="size-4" />
+              {t("Auto-approve all gate & scope approvals")}
+            </CardTitle>
+            <CardDescription>
+              {rich(
+                t(
+                  "Unrestricted mode: automatically accepts <b>all</b> target-gate, intercept (including human-only), and agent-discovered scope approvals across running and new tasks immediately.",
+                ),
+              )}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex items-center justify-between gap-4">
+            <Label htmlFor="auto-approve-all-switch" className="text-sm font-normal">
+              {autoApproveAll ? t("Enabled (all approvals accepted automatically)") : t("Disabled (standard Turbo/manual gates)")}
+            </Label>
+            <Switch
+              id="auto-approve-all-switch"
+              checked={autoApproveAll}
+              disabled={!loaded}
+              onCheckedChange={toggleAutoApproveAll}
+            />
           </CardContent>
         </Card>
 

@@ -434,7 +434,7 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 	if err != nil {
 		return nil, false, err
 	}
-	if turbo {
+	if turbo && !AutoApproveAll() {
 		if taskID.Valid {
 			if !taskTurbo {
 				return nil, false, ErrTurboNotApplied
@@ -462,7 +462,7 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 			return nil, false, err
 		}
 	}
-	if turbo && audit.HumanOnly {
+	if turbo && audit.HumanOnly && !AutoApproveAll() {
 		return nil, false, ErrTurboNotApplied
 	}
 	// who is the subject of the recorded reason; the approver of the pin is the

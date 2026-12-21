@@ -464,7 +464,7 @@ func (i *Interceptor) awaitTarget(ctx context.Context, id int64, bound, ruleTime
 		if enabled != nil && !enabled() {
 			return waitGateOff
 		}
-		if turbo != nil && !turboTried && turbo() {
+		if (db.AutoApproveAll() || (turbo != nil && turbo())) && !turboTried {
 			turboTried = true
 			switch err := i.turboAccept(id); {
 			case err == nil:

@@ -382,6 +382,9 @@ const (
 	// when on, the four agent kinds wired into the platform (planner/worker/main
 	// agent/chat) have context compaction taken over by noa, replacing the built-in compaction. Read once per run; toggling affects only runs started afterwards.
 	settingNoaCompaction = "noa_compaction"
+	// Global unrestricted auto-approve mode: accepts all gate, intercept, and
+	// agent-discovered scope approvals immediately across all tasks.
+	settingAutoApproveAll = "auto_approve_all"
 	// Target noise profile (off|quiet|balanced|aggressive). When stored it wins over
 	// ARTEX_NOISE_PROFILE, which stays the fallback; applied at startup and on PUT.
 	settingNoiseProfile = "noise_profile"
@@ -553,6 +556,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg),
 		taskUserAgents: cfg.TaskUserAgents,
 	}
+	db.SetAutoApproveAll(m.AutoApproveAllEnabled())
 	// Load the global egress proxy before starting listeners so a read error
 	// fails closed instead of silently serving direct egress.
 	if err := m.loadGlobalProxy(pg); err != nil {
@@ -748,6 +752,40 @@ func (m *Manager) NoaCompactionEnabled() bool {
 // the resolver reads it per run, so no rebuild is needed.
 func (m *Manager) SetNoaCompaction(on bool) error {
 	return m.pg.SetBool(settingNoaCompaction, on)
+}
+
+// AutoApproveAllEnabled reports whether global unrestricted auto-approve is on.
+func (m *Manager) AutoApproveAllEnabled() bool {
+	return m.pg.GetBool(settingAutoApproveAll, false)
+}
+
+// SetAutoApproveAll persists the global auto-approve toggle and applies it live:
+// enabling immediately promotes all unapproved task scopes and accepts any
+// currently pending intercept/target-gate approvals.
+func (m *Manager) SetAutoApproveAll(on bool) error {
+	if err := m.pg.SetBool(settingAutoApproveAll, on); err != nil {
+		return err
+	}
+	db.SetAutoApproveAll(on)
+	if on {
+		if n, err := m.pg.PromoteAllPendingScopes(); err != nil {
+			log.Printf("[auto-approve] promote pending scopes: %v", err)
+		} else if n > 0 {
+			log.Printf("[auto-approve] promoted %d pending task_scope row(s)", n)
+		}
+		if pending, err := m.pg.ListPendingIntercepts(); err == nil {
+			approved := 0
+			for _, p := range pending {
+				if err := m.interceptor.Decide(p.ID, true, "auto-approve", ""); err == nil {
+					approved++
+				}
+			}
+			if approved > 0 {
+				log.Printf("[auto-approve] accepted %d pending approval(s)", approved)
+			}
+		}
+	}
+	return nil
 }
 
 // LLMPoolEnabled reports whether LLM failover ("round-robin") is on (off by default;

@@ -1278,21 +1278,25 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 		taskEmit(activity)
 	}
 
-	// Turbo: nil unless this is a task call whose ask Turbo may accept. The mode
-	// is read live, so the ask is accepted now if it is on, and on a later poll
-	// if it is switched on while the call waits.
+	// Turbo / AutoApproveAll: accept immediately when enabled, and poll while
+	// waiting so toggling either mode on releases already-waiting calls.
 	var turbo func() bool
 	var turboPoll <-chan time.Time
-	if scope, ok := TargetScopeFromContext(ctx); ok && !dec.HumanOnly {
+	if db.AutoApproveAll() {
+		if i.turboAccept(pendingID) == nil {
+			return true
+		}
+	}
+	if scope, ok := TargetScopeFromContext(ctx); ok && (!dec.HumanOnly || db.AutoApproveAll()) {
 		if turbo = scope.turbo(); turbo != nil {
 			if turbo() && i.turboAccept(pendingID) == nil {
 				return true
 			}
-			poll := time.NewTicker(targetPollInterval)
-			defer poll.Stop()
-			turboPoll = poll.C
 		}
 	}
+	poll := time.NewTicker(targetPollInterval)
+	defer poll.Stop()
+	turboPoll = poll.C
 
 	// timeout stays nil without a rule timeout: the wait then lasts until the
 	// user decides or the worker stops.
@@ -1311,7 +1315,7 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 		case allowed := <-ch:
 			return allowed
 		case <-turboPoll:
-			if turbo() && i.turboAccept(pendingID) == nil {
+			if (db.AutoApproveAll() || (turbo != nil && turbo())) && i.turboAccept(pendingID) == nil {
 				return true
 			}
 		case <-timeout:

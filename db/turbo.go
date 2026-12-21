@@ -35,6 +35,11 @@ const turboReason = "Turbo approved execution"
 // caller reads it before doing work an automatic decision needs, such as the
 // lookup of a name.
 func (d *DB) TurboCovers(id int64) (bool, error) {
+	if AutoApproveAll() {
+		var exists bool
+		err := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM intercept_pending WHERE id=$1 AND status='pending')`, id).Scan(&exists)
+		return exists, err
+	}
 	var covers bool
 	err := d.QueryRow(`SELECT (
 	(ip.task_id IS NOT NULL AND COALESCE(t.turbo, false))
@@ -72,44 +77,46 @@ WHERE id=$1 AND status='pending' AND target_key IS NULL`, id).Scan(&taskID, &con
 	if err != nil {
 		return false, err
 	}
-	if taskID.Valid && taskID.String != "" {
-		taskIDValue, err := strconv.ParseInt(taskID.String, 10, 64)
-		if err != nil {
-			return false, fmt.Errorf("approval request %d: task id %q: %w", id, taskID.String, err)
-		}
-		// Lock task before pending, matching task deletion's lock order.
-		var turbo bool
-		err = tx.QueryRow(`SELECT turbo FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, taskIDValue).Scan(&turbo)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && !turbo) {
+	if !AutoApproveAll() {
+		if taskID.Valid && taskID.String != "" {
+			taskIDValue, err := strconv.ParseInt(taskID.String, 10, 64)
+			if err != nil {
+				return false, fmt.Errorf("approval request %d: task id %q: %w", id, taskID.String, err)
+			}
+			// Lock task before pending, matching task deletion's lock order.
+			var turbo bool
+			err = tx.QueryRow(`SELECT turbo FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, taskIDValue).Scan(&turbo)
+			if errors.Is(err, sql.ErrNoRows) || (err == nil && !turbo) {
+				return false, ErrTurboNotApplied
+			}
+			if err != nil {
+				return false, err
+			}
+		} else if convID.Valid && convID.Int64 > 0 {
+			// Lock conversation before pending, matching conversation deletion's lock order.
+			var turbo bool
+			err = tx.QueryRow(`SELECT turbo FROM conversations WHERE id=$1 FOR UPDATE`, convID.Int64).Scan(&turbo)
+			if errors.Is(err, sql.ErrNoRows) || (err == nil && !turbo) {
+				return false, ErrTurboNotApplied
+			}
+			if err != nil {
+				return false, err
+			}
+		} else {
 			return false, ErrTurboNotApplied
 		}
-		if err != nil {
-			return false, err
-		}
-	} else if convID.Valid && convID.Int64 > 0 {
-		// Lock conversation before pending, matching conversation deletion's lock order.
-		var turbo bool
-		err = tx.QueryRow(`SELECT turbo FROM conversations WHERE id=$1 FOR UPDATE`, convID.Int64).Scan(&turbo)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && !turbo) {
-			return false, ErrTurboNotApplied
-		}
-		if err != nil {
-			return false, err
-		}
-	} else {
-		return false, ErrTurboNotApplied
-	}
-	var humanOnly bool
-	err = tx.QueryRow(`SELECT COALESCE(audit->>'human_only','') = 'true' FROM intercept_pending
+		var humanOnly bool
+		err = tx.QueryRow(`SELECT COALESCE(audit->>'human_only','') = 'true' FROM intercept_pending
 WHERE id=$1 AND status='pending' AND target_key IS NULL FOR UPDATE`, id).Scan(&humanOnly)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if humanOnly {
-		return false, ErrTurboNotApplied
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if humanOnly {
+			return false, ErrTurboNotApplied
+		}
 	}
 	if ok, err = resolveIntercept(tx, id, "allowed", "allow", turboReason, DecidedByTurbo, "", ""); err != nil || !ok {
 		return false, err
@@ -533,6 +540,9 @@ func turboCovers(tx *sql.Tx, taskID int64, ts TaskScope, resolvedIPs []string) (
 }
 
 func turboCoversLocked(tx *sql.Tx, taskID int64, ts TaskScope, resolvedIPs []string) (bool, error) {
+	if AutoApproveAll() {
+		return true, nil
+	}
 	// Read the flag FOR KEY SHARE, before the decision lock: the task_scope
 	// write that follows takes this same row lock through its foreign key, and
 	// every other path takes the tasks row before the decision lock. A Turbo
@@ -573,6 +583,9 @@ func turboCoversLocked(tx *sql.Tx, taskID int64, ts TaskScope, resolvedIPs []str
 // transaction cannot continue. A store without a transaction keeps the
 // unlocked check.
 func (s *AssetStore) shouldTurboPromote(taskID int64, ts TaskScope) (bool, error) {
+	if AutoApproveAll() {
+		return true, nil
+	}
 	if s.tx != nil {
 		return turboCovers(s.tx, taskID, ts, nil)
 	}
@@ -753,11 +766,13 @@ ORDER BY id FOR UPDATE`, taskID)
 	var promotedCompanies []int64
 	seenCompany := map[int64]bool{}
 	for _, r := range list {
-		if !taskScopeAllowedForTurbo(blockRules, r.kind, r.domain, r.netStr, r.value, nil) {
-			continue
-		}
-		if !grantsCoverScope(grants, r.kind, r.companyID, r.domain, r.netStr, r.value) {
-			continue
+		if !AutoApproveAll() {
+			if !taskScopeAllowedForTurbo(blockRules, r.kind, r.domain, r.netStr, r.value, nil) {
+				continue
+			}
+			if !grantsCoverScope(grants, r.kind, r.companyID, r.domain, r.netStr, r.value) {
+				continue
+			}
 		}
 		if (r.kind == "ip" || r.kind == "cidr") && hostPrefixKind(r.kind, r.netStr) == "ip" {
 			if _, err := promoteSingleHostIP(tx, taskID, r.netStr, DecidedByTurbo); err != nil {

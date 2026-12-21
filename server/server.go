@@ -4461,7 +4461,8 @@ func (s *Server) settingsPayload() map[string]any {
 		"constraints_inject_worker":  s.constraintInjectWorker(),
 		// Experimental: noa model-driven context compaction (default off). When on, noa takes over context
 		// compaction for the platform's four agent kinds, replacing built-in compaction; read once per run, applies to runs started afterwards.
-		"noa_compaction": s.m.NoaCompactionEnabled(),
+		"noa_compaction":   s.m.NoaCompactionEnabled(),
+		"auto_approve_all": s.m.AutoApproveAllEnabled(),
 		// Vulnerability IM push global settings. Channels are standalone resources managed via /api/notify/*;
 		// only the three items that "apply to all channels" live here.
 		"notify_enabled":             s.m.pg.GetBool(settingNotifyEnabled, true),
@@ -4551,7 +4552,8 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// re-register in that case, which is what makes the low end affordable.
 		TriageMinConfidence *float64 `json:"triage_min_confidence"`
 		// Experimental: noa context compaction switch (default off); read per run, applies to runs started afterwards, no agent rebuild needed.
-		NoaCompaction *bool `json:"noa_compaction"`
+		NoaCompaction  *bool `json:"noa_compaction"`
+		AutoApproveAll *bool `json:"auto_approve_all"`
 		notifySettingsPatch
 		// Target noise profile: off|quiet|balanced|aggressive; null = unchanged. Applies to the next request, no agent rebuild.
 		NoiseProfile *string `json:"noise_profile"`
@@ -4654,6 +4656,12 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if req.NoaCompaction != nil {
 		// The resolver is read per run; toggling takes effect immediately for runs started afterwards, no applyLLM rebuild needed.
 		if err := s.m.SetNoaCompaction(*req.NoaCompaction); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.AutoApproveAll != nil {
+		if err := s.m.SetAutoApproveAll(*req.AutoApproveAll); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
