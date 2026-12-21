@@ -619,19 +619,19 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 	if err != nil {
 		return err
 	}
+	if !info.Mode().IsRegular() && !info.IsDir() {
+		return nil
+	}
 	if info.Mode().IsRegular() {
 		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok {
-			return fmt.Errorf("refusing to share a file with another hard link")
-		}
-		if st.Nlink > 1 {
-			if int(st.Gid) == gid && info.Mode().Perm()&0o060 == 0o060 {
-				return nil
-			}
-			return fmt.Errorf("refusing to share a file with another hard link")
+		if !ok || st.Nlink > 1 {
+			return nil
 		}
 	}
 	if err := f.Chown(-1, gid); err != nil {
+		if errors.Is(err, syscall.EROFS) {
+			return nil
+		}
 		return err
 	}
 	mode := info.Mode().Perm() | 0o060
@@ -639,6 +639,9 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 		mode = (info.Mode().Perm() | 0o070) | os.ModeSetgid
 	}
 	if err := f.Chmod(mode); err != nil {
+		if errors.Is(err, syscall.EROFS) {
+			return nil
+		}
 		return err
 	}
 	if !info.IsDir() {
@@ -653,9 +656,12 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 		name := entry.Name() // one component, relative to the open directory
 		fd, err := unix.Openat(int(f.Fd()), name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if errors.Is(err, syscall.ELOOP) {
-			if err := unix.Fchownat(int(f.Fd()), name, -1, gid, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			if err := unix.Fchownat(int(f.Fd()), name, -1, gid, unix.AT_SYMLINK_NOFOLLOW); err != nil && !errors.Is(err, syscall.EROFS) && !errors.Is(err, syscall.ENOENT) {
 				return fmt.Errorf("%s: %w", name, err)
 			}
+			continue
+		}
+		if errors.Is(err, syscall.ENXIO) || errors.Is(err, syscall.ENOENT) {
 			continue
 		}
 		if err != nil {
