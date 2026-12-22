@@ -50,14 +50,14 @@ RUN --mount=type=cache,target=/go/pkg/mod \
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-adb-broker ./cmd/artex-adb-broker \
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/adb ./cmd/artex-adb \
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-android-surface ./cmd/artex-android-surface \
- && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/pufferffish/wireproxy/cmd/wireproxy@v1.0.9 \
- && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/projectdiscovery/httpx/cmd/httpx@latest \
- && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest \
- && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/projectdiscovery/katana/cmd/katana@latest \
- && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest \
- && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/fullstorydev/grpcurl/cmd/grpcurl@latest \
- && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/jpillora/chisel@latest \
- && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/zricethezav/gitleaks/v8@latest
+ && GOTOOLCHAIN=auto GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/pufferffish/wireproxy/cmd/wireproxy@v1.0.9 \
+ && GOTOOLCHAIN=auto GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/projectdiscovery/httpx/cmd/httpx@latest \
+ && GOTOOLCHAIN=auto GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest \
+ && GOTOOLCHAIN=auto GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/projectdiscovery/katana/cmd/katana@latest \
+ && GOTOOLCHAIN=auto GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest \
+ && GOTOOLCHAIN=auto GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/fullstorydev/grpcurl/cmd/grpcurl@latest \
+ && GOTOOLCHAIN=auto GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/jpillora/chisel@latest \
+ && GOTOOLCHAIN=auto GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/zricethezav/gitleaks/v8@latest
 
 # Bundled websocat binary (WebSocket CLI).
 RUN set -eux; \
