@@ -223,7 +223,8 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends build-essential ruby-dev libreadline-dev zlib1g-dev libffi-dev libssl-dev libkrb5-dev; \
     gem install --no-document evil-winrm; \
     python3 -m venv /opt/venvs/nxc; \
-    /opt/venvs/nxc/bin/pip install --no-cache-dir netexec; \
+    /opt/venvs/nxc/bin/pip install --no-cache-dir --upgrade pip; \
+    /opt/venvs/nxc/bin/pip install --no-cache-dir git+https://github.com/Pennyw0rth/NetExec.git; \
     ln -sf /opt/venvs/nxc/bin/nxc /usr/local/bin/nxc; \
     ln -sf /opt/venvs/nxc/bin/netexec /usr/local/bin/netexec; \
     chmod -R a+rX /opt/venvs/nxc; \
