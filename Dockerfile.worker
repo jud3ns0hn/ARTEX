@@ -87,7 +87,7 @@ RUN set -eux; \
       bash ca-certificates curl dnsutils git iproute2 iputils-ping jq netcat-openbsd \
       nmap masscan openssh-client openvpn openconnect wireguard-tools \
       strongswan strongswan-swanctl xl2tpd ppp smbclient ldap-utils rclone \
-      poppler-utils pst-utils tesseract-ocr p7zip-full keepassxc-minimal openssl sqlite3 \
+      poppler-utils pst-utils tesseract-ocr p7zip-full keepassxc openssl sqlite3 \
       john hashcat ripgrep unzip xz-utils zstd xxd ruby \
       perl python3 python3-venv python3-impacket python3-requests python3-bs4 python3-lxml \
       python3-yaml python3-openpyxl procps tmux; \
