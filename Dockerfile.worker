@@ -56,7 +56,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
  && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/projectdiscovery/katana/cmd/katana@latest \
  && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest \
  && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/fullstorydev/grpcurl/cmd/grpcurl@latest \
- && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/jpillora/chisel@latest
+ && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/jpillora/chisel@latest \
+ && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/zricethezav/gitleaks/v8@latest
 
 # Bundled websocat binary (WebSocket CLI).
 RUN set -eux; \
@@ -86,8 +87,8 @@ RUN set -eux; \
       bash ca-certificates curl dnsutils git iproute2 iputils-ping jq netcat-openbsd \
       nmap masscan openssh-client openvpn openconnect wireguard-tools \
       strongswan strongswan-swanctl xl2tpd ppp smbclient ldap-utils rclone \
-      poppler-utils pst-utils tesseract-ocr p7zip-full openssl sqlite3 \
-      john hashcat ripgrep unzip xz-utils xxd ruby \
+      poppler-utils pst-utils tesseract-ocr p7zip-full keepassxc-minimal openssl sqlite3 \
+      john hashcat ripgrep unzip xz-utils zstd xxd ruby \
       perl python3 python3-venv python3-impacket python3-requests python3-bs4 python3-lxml \
       python3-yaml python3-openpyxl procps tmux; \
     rm -rf /var/lib/apt/lists/*; \
@@ -176,11 +177,27 @@ COPY --from=wrap-build /out/subfinder /usr/local/bin/subfinder
 COPY --from=wrap-build /out/grpcurl /usr/local/bin/grpcurl
 COPY --from=wrap-build /out/websocat /usr/local/bin/websocat
 COPY --from=wrap-build /out/chisel /usr/local/bin/chisel
+COPY --from=wrap-build /out/gitleaks /usr/local/bin/gitleaks
 COPY scripts/artex-s3 /usr/local/bin/artex-s3
 RUN sed -i 's/\r$//' /usr/local/bin/artex-s3 \
  && chmod 0755 /usr/local/bin/ffuf /usr/local/bin/wireproxy /usr/local/bin/httpx \
     /usr/local/bin/nuclei /usr/local/bin/katana /usr/local/bin/subfinder \
-    /usr/local/bin/grpcurl /usr/local/bin/websocat /usr/local/bin/chisel /usr/local/bin/artex-s3
+    /usr/local/bin/grpcurl /usr/local/bin/websocat /usr/local/bin/chisel \
+    /usr/local/bin/gitleaks /usr/local/bin/artex-s3
+
+# Bundled duckdb CLI binary (fast SQL over CSV/JSONL/Parquet).
+RUN set -eux; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) DUCK_ARCH=amd64 ;; \
+      arm64) DUCK_ARCH=aarch64 ;; \
+      *) echo "unsupported arch for duckdb: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      "https://github.com/duckdb/duckdb/releases/download/v1.2.1/duckdb_cli-linux-${DUCK_ARCH}.zip" \
+      -o /tmp/duckdb.zip; \
+    unzip -o -j /tmp/duckdb.zip duckdb -d /usr/local/bin; \
+    chmod 0755 /usr/local/bin/duckdb; \
+    rm -f /tmp/duckdb.zip
 
 # AD/Windows tools: evil-winrm + NetExec (nxc) in isolated venv.
 RUN set -eux; \
