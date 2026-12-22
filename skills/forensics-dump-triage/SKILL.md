@@ -40,10 +40,9 @@ duckdb -c "COPY (SELECT * FROM read_csv_auto('/workspace/users.csv') WHERE role=
   sqlite3 -readonly /workspace/app.db ".tables"
   sqlite3 -readonly -header -csv /workspace/app.db "SELECT * FROM users LIMIT 20;"
   ```
-- **KeePass (`keepassxc-cli`):**
+- **KeePass (`pykeepass` / `keepass2john`):**
   ```bash
-  printf '%s\n' "$PASS" | keepassxc-cli ls -R vault.kdbx
-  printf '%s\n' "$PASS" | keepassxc-cli show -s vault.kdbx "Path/To/Entry"
+  python3 -c "from pykeepass import PyKeePass; kp=PyKeePass('vault.kdbx', password='$PASS'); print([(e.title, e.username, e.password) for e in kp.entries])"
   ```
 
 ## 4. Credential Cracking (`john`, `hashcat`)
