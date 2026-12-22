@@ -219,12 +219,16 @@ RUN set -eux; \
 
 # AD/Windows tools: evil-winrm + NetExec (nxc) in isolated venv.
 RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends build-essential ruby-dev libffi-dev libssl-dev libkrb5-dev; \
     gem install --no-document evil-winrm; \
     python3 -m venv /opt/venvs/nxc; \
     /opt/venvs/nxc/bin/pip install --no-cache-dir netexec; \
     ln -sf /opt/venvs/nxc/bin/nxc /usr/local/bin/nxc; \
     ln -sf /opt/venvs/nxc/bin/netexec /usr/local/bin/netexec; \
-    chmod -R a+rX /opt/venvs/nxc
+    chmod -R a+rX /opt/venvs/nxc; \
+    apt-get purge -y --auto-remove build-essential ruby-dev libffi-dev libssl-dev libkrb5-dev; \
+    rm -rf /var/lib/apt/lists/*
 
 # Headless Chromium + Playwright in isolated venv for browser automation.
 RUN set -eux; \
