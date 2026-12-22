@@ -50,14 +50,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-adb-broker ./cmd/artex-adb-broker \
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/adb ./cmd/artex-adb \
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-android-surface ./cmd/artex-android-surface \
- && GOTOOLCHAIN=auto GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/pufferffish/wireproxy/cmd/wireproxy@v1.0.9 \
- && GOTOOLCHAIN=auto GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/projectdiscovery/httpx/cmd/httpx@latest \
- && GOTOOLCHAIN=auto GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest \
- && GOTOOLCHAIN=auto GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/projectdiscovery/katana/cmd/katana@latest \
- && GOTOOLCHAIN=auto GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest \
- && GOTOOLCHAIN=auto GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/fullstorydev/grpcurl/cmd/grpcurl@latest \
- && GOTOOLCHAIN=auto GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/jpillora/chisel@latest \
- && GOTOOLCHAIN=auto GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/zricethezav/gitleaks/v8@latest
+ && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/pufferffish/wireproxy/cmd/wireproxy@v1.0.9
 
 # Bundled websocat binary (WebSocket CLI).
 RUN set -eux; \
@@ -167,23 +160,41 @@ RUN chmod 0755 /usr/local/bin/artex-adb-broker
 COPY --from=wrap-build /out/artex-android-surface /usr/local/bin/artex-android-surface
 RUN chmod 0755 /usr/local/bin/artex-android-surface
 
-# Bundled ffuf + wireproxy + web/recon/API tools + artex-s3 + wordlists.
+# Bundled ffuf + wireproxy + websocat + artex-s3 + wordlists.
 COPY --from=wrap-build /out/ffuf /usr/local/bin/ffuf
 COPY --from=wrap-build /out/wireproxy /usr/local/bin/wireproxy
-COPY --from=wrap-build /out/httpx /usr/local/bin/httpx
-COPY --from=wrap-build /out/nuclei /usr/local/bin/nuclei
-COPY --from=wrap-build /out/katana /usr/local/bin/katana
-COPY --from=wrap-build /out/subfinder /usr/local/bin/subfinder
-COPY --from=wrap-build /out/grpcurl /usr/local/bin/grpcurl
 COPY --from=wrap-build /out/websocat /usr/local/bin/websocat
-COPY --from=wrap-build /out/chisel /usr/local/bin/chisel
-COPY --from=wrap-build /out/gitleaks /usr/local/bin/gitleaks
 COPY scripts/artex-s3 /usr/local/bin/artex-s3
 RUN sed -i 's/\r$//' /usr/local/bin/artex-s3 \
- && chmod 0755 /usr/local/bin/ffuf /usr/local/bin/wireproxy /usr/local/bin/httpx \
-    /usr/local/bin/nuclei /usr/local/bin/katana /usr/local/bin/subfinder \
-    /usr/local/bin/grpcurl /usr/local/bin/websocat /usr/local/bin/chisel \
-    /usr/local/bin/gitleaks /usr/local/bin/artex-s3
+ && chmod 0755 /usr/local/bin/ffuf /usr/local/bin/wireproxy /usr/local/bin/websocat /usr/local/bin/artex-s3
+
+# Prebuilt release binaries: httpx, nuclei, katana, subfinder, grpcurl, chisel, gitleaks.
+RUN set -eux; \
+    ARCH="${TARGETARCH:-amd64}"; \
+    dl_gh() { \
+      repo="$1"; bin="$2"; pat="$3"; \
+      url=$(curl -fsSL --retry 5 --retry-all-errors "https://api.github.com/repos/${repo}/releases/latest" \
+        | jq -r --arg pat "$pat" '.assets[] | select(.name | test($pat)) | .browser_download_url' | head -n 1); \
+      [ -n "$url" ] || { echo "no asset matching $pat in $repo" >&2; exit 1; }; \
+      mkdir -p /tmp/dl; \
+      curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "$url" -o /tmp/dl/pkg; \
+      case "$url" in \
+        *.zip)    unzip -o -q /tmp/dl/pkg -d /tmp/dl/x; find /tmp/dl/x -type f -name "$bin" -exec install -m 0755 {} "/usr/local/bin/${bin}" \; ;; \
+        *.tar.gz) tar -xzf /tmp/dl/pkg -C /tmp/dl; find /tmp/dl -type f -name "$bin" -exec install -m 0755 {} "/usr/local/bin/${bin}" \; ;; \
+        *.gz)     gunzip -c /tmp/dl/pkg > "/usr/local/bin/${bin}"; chmod 0755 "/usr/local/bin/${bin}" ;; \
+        *)        install -m 0755 /tmp/dl/pkg "/usr/local/bin/${bin}" ;; \
+      esac; \
+      [ -x "/usr/local/bin/${bin}" ] || { echo "failed to install ${bin}" >&2; exit 1; }; \
+      rm -rf /tmp/dl; \
+    }; \
+    if [ "$ARCH" = "amd64" ]; then G_ARCH="x86_64"; GL_ARCH="x64"; else G_ARCH="arm64"; GL_ARCH="arm64"; fi; \
+    dl_gh projectdiscovery/httpx     httpx     "linux_${ARCH}\\.zip$"; \
+    dl_gh projectdiscovery/nuclei    nuclei    "linux_${ARCH}\\.zip$"; \
+    dl_gh projectdiscovery/katana    katana    "linux_${ARCH}\\.zip$"; \
+    dl_gh projectdiscovery/subfinder subfinder "linux_${ARCH}\\.zip$"; \
+    dl_gh fullstorydev/grpcurl       grpcurl   "linux_${G_ARCH}\\.tar\\.gz$"; \
+    dl_gh jpillora/chisel            chisel    "linux_${ARCH}\\.gz$"; \
+    dl_gh gitleaks/gitleaks          gitleaks  "linux_${GL_ARCH}\\.tar\\.gz$"
 
 # Bundled duckdb CLI binary (fast SQL over CSV/JSONL/Parquet).
 RUN set -eux; \
