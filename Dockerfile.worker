@@ -50,7 +50,24 @@ RUN --mount=type=cache,target=/go/pkg/mod \
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-adb-broker ./cmd/artex-adb-broker \
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/adb ./cmd/artex-adb \
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-android-surface ./cmd/artex-android-surface \
- && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/pufferffish/wireproxy/cmd/wireproxy@v1.0.9
+ && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/pufferffish/wireproxy/cmd/wireproxy@v1.0.9 \
+ && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/projectdiscovery/httpx/cmd/httpx@latest \
+ && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest \
+ && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/projectdiscovery/katana/cmd/katana@latest \
+ && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest \
+ && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/fullstorydev/grpcurl/cmd/grpcurl@latest
+
+# Bundled websocat binary (WebSocket CLI).
+RUN set -eux; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) WS_ARCH=x86_64-unknown-linux-musl ;; \
+      arm64) WS_ARCH=aarch64-unknown-linux-musl ;; \
+      *) echo "unsupported arch for websocat: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      "https://github.com/vi/websocat/releases/download/v1.14.0/websocat.${WS_ARCH}" \
+      -o /out/websocat; \
+    chmod 0755 /out/websocat
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG TARGETARCH
@@ -70,7 +87,7 @@ RUN set -eux; \
       strongswan strongswan-swanctl xl2tpd ppp smbclient rclone \
       poppler-utils pst-utils tesseract-ocr p7zip-full openssl sqlite3 \
       john hashcat ripgrep unzip xz-utils xxd \
-      perl python3 python3-impacket python3-requests python3-bs4 python3-lxml \
+      perl python3 python3-venv python3-impacket python3-requests python3-bs4 python3-lxml \
       python3-yaml python3-openpyxl procps tmux; \
     rm -rf /var/lib/apt/lists/*; \
     groupadd -g 10001 exec; \
@@ -148,12 +165,33 @@ RUN chmod 0755 /usr/local/bin/artex-adb-broker
 COPY --from=wrap-build /out/artex-android-surface /usr/local/bin/artex-android-surface
 RUN chmod 0755 /usr/local/bin/artex-android-surface
 
-# Bundled ffuf + wireproxy + artex-s3 + wordlists: the agent runs in this image, not in the panel.
+# Bundled ffuf + wireproxy + web/recon/API tools + artex-s3 + wordlists.
 COPY --from=wrap-build /out/ffuf /usr/local/bin/ffuf
 COPY --from=wrap-build /out/wireproxy /usr/local/bin/wireproxy
+COPY --from=wrap-build /out/httpx /usr/local/bin/httpx
+COPY --from=wrap-build /out/nuclei /usr/local/bin/nuclei
+COPY --from=wrap-build /out/katana /usr/local/bin/katana
+COPY --from=wrap-build /out/subfinder /usr/local/bin/subfinder
+COPY --from=wrap-build /out/grpcurl /usr/local/bin/grpcurl
+COPY --from=wrap-build /out/websocat /usr/local/bin/websocat
 COPY scripts/artex-s3 /usr/local/bin/artex-s3
 RUN sed -i 's/\r$//' /usr/local/bin/artex-s3 \
- && chmod 0755 /usr/local/bin/ffuf /usr/local/bin/wireproxy /usr/local/bin/artex-s3
+ && chmod 0755 /usr/local/bin/ffuf /usr/local/bin/wireproxy /usr/local/bin/httpx \
+    /usr/local/bin/nuclei /usr/local/bin/katana /usr/local/bin/subfinder \
+    /usr/local/bin/grpcurl /usr/local/bin/websocat /usr/local/bin/artex-s3
+
+# Offline nuclei community templates + jwt_tool in isolated venv.
+RUN set -eux; \
+    git clone --depth 1 https://github.com/projectdiscovery/nuclei-templates.git /opt/nuclei-templates; \
+    rm -rf /opt/nuclei-templates/.git; \
+    chmod -R a+rX /opt/nuclei-templates; \
+    git clone --depth 1 https://github.com/ticarpi/jwt_tool.git /opt/jwt_tool; \
+    rm -rf /opt/jwt_tool/.git; \
+    python3 -m venv /opt/venvs/jwt_tool; \
+    /opt/venvs/jwt_tool/bin/pip install --no-cache-dir pycryptodomex termcolor cprint requests; \
+    printf '#!/bin/sh\nexec /opt/venvs/jwt_tool/bin/python /opt/jwt_tool/jwt_tool.py "$@"\n' > /usr/local/bin/jwt_tool; \
+    chmod 0755 /usr/local/bin/jwt_tool; \
+    chmod -R a+rX /opt/jwt_tool /opt/venvs/jwt_tool
 COPY wordlists/ /opt/wordlists/
 RUN chmod -R a+rX /opt/wordlists
 
@@ -166,6 +204,7 @@ WORKDIR /workspace
 ENV HOME=/home/exec \
     LANG=C.UTF-8 \
     TERM=xterm \
+    NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates \
     WORDLISTS_DIR=/opt/wordlists \
     FFUF_WORDLISTS_DIR=/opt/wordlists
 CMD ["sleep", "infinity"]
