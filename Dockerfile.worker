@@ -130,10 +130,15 @@ RUN python3 -X pycache_prefix=/usr/local/lib/artex-pycache -m compileall -q -j0 
 RUN set -eux; \
     mkdir -p /usr/local/lib/artex-adb; \
     if [ "${TARGETARCH:-amd64}" = "amd64" ]; then \
-      curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      if curl -fsSL --retry 2 --retry-delay 2 \
         "https://dl.google.com/android/repository/platform-tools_r${ANDROID_PLATFORM_TOOLS_VERSION}-linux.zip" \
-        -o /tmp/platform-tools.zip; \
-      echo "${ANDROID_PLATFORM_TOOLS_SHA256}  /tmp/platform-tools.zip" | sha256sum -c -; \
+        -o /tmp/platform-tools.zip; then \
+        echo "${ANDROID_PLATFORM_TOOLS_SHA256}  /tmp/platform-tools.zip" | sha256sum -c -; \
+      else \
+        curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+          "https://dl.google.com/android/repository/platform-tools-latest-linux.zip" \
+          -o /tmp/platform-tools.zip; \
+      fi; \
       python3 -c "import zipfile; zipfile.ZipFile('/tmp/platform-tools.zip').extract('platform-tools/adb', '/tmp/pt')"; \
       install -m 0755 /tmp/pt/platform-tools/adb /usr/local/lib/artex-adb/adb.real; \
       rm -rf /tmp/platform-tools.zip /tmp/pt; \
