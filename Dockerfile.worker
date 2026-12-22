@@ -55,7 +55,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
  && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest \
  && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/projectdiscovery/katana/cmd/katana@latest \
  && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest \
- && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/fullstorydev/grpcurl/cmd/grpcurl@latest
+ && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/fullstorydev/grpcurl/cmd/grpcurl@latest \
+ && GOBIN=/out CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/jpillora/chisel@latest
 
 # Bundled websocat binary (WebSocket CLI).
 RUN set -eux; \
@@ -84,9 +85,9 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends \
       bash ca-certificates curl dnsutils git iproute2 iputils-ping jq netcat-openbsd \
       nmap masscan openssh-client openvpn openconnect wireguard-tools \
-      strongswan strongswan-swanctl xl2tpd ppp smbclient rclone \
+      strongswan strongswan-swanctl xl2tpd ppp smbclient ldap-utils rclone \
       poppler-utils pst-utils tesseract-ocr p7zip-full openssl sqlite3 \
-      john hashcat ripgrep unzip xz-utils xxd \
+      john hashcat ripgrep unzip xz-utils xxd ruby \
       perl python3 python3-venv python3-impacket python3-requests python3-bs4 python3-lxml \
       python3-yaml python3-openpyxl procps tmux; \
     rm -rf /var/lib/apt/lists/*; \
@@ -174,11 +175,21 @@ COPY --from=wrap-build /out/katana /usr/local/bin/katana
 COPY --from=wrap-build /out/subfinder /usr/local/bin/subfinder
 COPY --from=wrap-build /out/grpcurl /usr/local/bin/grpcurl
 COPY --from=wrap-build /out/websocat /usr/local/bin/websocat
+COPY --from=wrap-build /out/chisel /usr/local/bin/chisel
 COPY scripts/artex-s3 /usr/local/bin/artex-s3
 RUN sed -i 's/\r$//' /usr/local/bin/artex-s3 \
  && chmod 0755 /usr/local/bin/ffuf /usr/local/bin/wireproxy /usr/local/bin/httpx \
     /usr/local/bin/nuclei /usr/local/bin/katana /usr/local/bin/subfinder \
-    /usr/local/bin/grpcurl /usr/local/bin/websocat /usr/local/bin/artex-s3
+    /usr/local/bin/grpcurl /usr/local/bin/websocat /usr/local/bin/chisel /usr/local/bin/artex-s3
+
+# AD/Windows tools: evil-winrm + NetExec (nxc) in isolated venv.
+RUN set -eux; \
+    gem install --no-document evil-winrm; \
+    python3 -m venv /opt/venvs/nxc; \
+    /opt/venvs/nxc/bin/pip install --no-cache-dir netexec; \
+    ln -sf /opt/venvs/nxc/bin/nxc /usr/local/bin/nxc; \
+    ln -sf /opt/venvs/nxc/bin/netexec /usr/local/bin/netexec; \
+    chmod -R a+rX /opt/venvs/nxc
 
 # Offline nuclei community templates + jwt_tool in isolated venv.
 RUN set -eux; \
