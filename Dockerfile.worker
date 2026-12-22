@@ -134,14 +134,15 @@ RUN set -eux; \
         "https://dl.google.com/android/repository/platform-tools_r${ANDROID_PLATFORM_TOOLS_VERSION}-linux.zip" \
         -o /tmp/platform-tools.zip; then \
         echo "${ANDROID_PLATFORM_TOOLS_SHA256}  /tmp/platform-tools.zip" | sha256sum -c -; \
+        python3 -c "import zipfile; zipfile.ZipFile('/tmp/platform-tools.zip').extract('platform-tools/adb', '/tmp/pt')"; \
+        install -m 0755 /tmp/pt/platform-tools/adb /usr/local/lib/artex-adb/adb.real; \
+        rm -rf /tmp/platform-tools.zip /tmp/pt; \
       else \
-        curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
-          "https://dl.google.com/android/repository/platform-tools-latest-linux.zip" \
-          -o /tmp/platform-tools.zip; \
+        apt-get update; \
+        apt-get install -y --no-install-recommends adb; \
+        rm -rf /var/lib/apt/lists/*; \
+        ln -sf /usr/bin/adb /usr/local/lib/artex-adb/adb.real; \
       fi; \
-      python3 -c "import zipfile; zipfile.ZipFile('/tmp/platform-tools.zip').extract('platform-tools/adb', '/tmp/pt')"; \
-      install -m 0755 /tmp/pt/platform-tools/adb /usr/local/lib/artex-adb/adb.real; \
-      rm -rf /tmp/platform-tools.zip /tmp/pt; \
     fi
 
 COPY --from=wrap-build /out/artex-exec-wrap /usr/local/bin/artex-exec-wrap
