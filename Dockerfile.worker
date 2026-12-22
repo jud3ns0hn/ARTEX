@@ -208,6 +208,15 @@ RUN set -eux; \
     ln -sf /opt/venvs/nxc/bin/netexec /usr/local/bin/netexec; \
     chmod -R a+rX /opt/venvs/nxc
 
+# Headless Chromium + Playwright in isolated venv for browser automation.
+RUN set -eux; \
+    python3 -m venv /opt/venvs/playwright; \
+    /opt/venvs/playwright/bin/pip install --no-cache-dir playwright; \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers /opt/venvs/playwright/bin/playwright install chromium --with-deps; \
+    ln -sf /opt/venvs/playwright/bin/playwright /usr/local/bin/playwright; \
+    chmod -R a+rX /opt/venvs/playwright /opt/pw-browsers; \
+    rm -rf /var/lib/apt/lists/*
+
 # Offline nuclei community templates + jwt_tool in isolated venv.
 RUN set -eux; \
     git clone --depth 1 https://github.com/projectdiscovery/nuclei-templates.git /opt/nuclei-templates; \
@@ -233,6 +242,7 @@ ENV HOME=/home/exec \
     LANG=C.UTF-8 \
     TERM=xterm \
     NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers \
     WORDLISTS_DIR=/opt/wordlists \
     FFUF_WORDLISTS_DIR=/opt/wordlists
 CMD ["sleep", "infinity"]
