@@ -289,10 +289,14 @@ func findProcessesByUID(procDir string, targetUID, excludePID int) ([]int, error
 			return nil, err
 		}
 		var state string
+		var ppid int
 		var uids []string
 		for _, line := range strings.Split(string(raw), "\n") {
 			if value, ok := strings.CutPrefix(line, "State:"); ok {
 				state = strings.TrimSpace(value)
+			}
+			if value, ok := strings.CutPrefix(line, "PPid:"); ok {
+				ppid, _ = strconv.Atoi(strings.TrimSpace(value))
 			}
 			if value, ok := strings.CutPrefix(line, "Uid:"); ok {
 				uids = strings.Fields(value)
@@ -300,6 +304,18 @@ func findProcessesByUID(procDir string, targetUID, excludePID int) ([]int, error
 		}
 		if state == "" || len(uids) != 4 {
 			return nil, fmt.Errorf("incomplete process status for pid %d", pid)
+		}
+		// Under Docker --init (tini as PID 1), the container's keepalive command
+		// (`sleep infinity`) runs as a direct child of PID 1 with the worker UID.
+		// Never kill it during --kill-uid or Docker will terminate the entire
+		// worker container with exit 137.
+		if ppid == 1 {
+			if cmdRaw, err := os.ReadFile(filepath.Join(procDir, e.Name(), "cmdline")); err == nil {
+				parts := strings.Split(strings.TrimRight(string(cmdRaw), "\x00"), "\x00")
+				if len(parts) == 2 && (parts[0] == "sleep" || strings.HasSuffix(parts[0], "/sleep")) && parts[1] == "infinity" {
+					continue
+				}
+			}
 		}
 		matched := false
 		for _, value := range uids {
