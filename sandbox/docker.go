@@ -1632,6 +1632,10 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			"SecurityOpt":    []string{"no-new-privileges:true"},
 			"PidsLimit":      workerPidsLimit(),
 			"Memory":         b.workerMemoryBytes(),
+			"ShmSize":        workerShmBytes(),
+			"Ulimits": []map[string]any{
+				{"Name": "nofile", "Soft": workerNofileLimit(), "Hard": workerNofileLimit()},
+			},
 			"NanoCpus":       workerNanoCPUs(),
 			// The pycache prefix mirrors absolute source paths. Only the subtrees for
 			// writable source directories are writable, so py_compile still works and
@@ -2284,6 +2288,24 @@ func workerPidsLimit() int64 {
 		}
 	}
 	return int64(512)
+}
+
+func workerShmBytes() int64 {
+	if v := strings.TrimSpace(os.Getenv("ARTEX_WORKER_SHM_MIB")); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n >= 64 {
+			return n << 20
+		}
+	}
+	return int64(512 << 20)
+}
+
+func workerNofileLimit() int64 {
+	if v := strings.TrimSpace(os.Getenv("ARTEX_WORKER_NOFILE")); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n >= 1024 {
+			return n
+		}
+	}
+	return int64(65536)
 }
 
 func workerTmpSize() string {
